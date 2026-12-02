@@ -8,7 +8,7 @@ import re
 import copy
 from pathlib import Path
 from typing import Dict, Any, List, Optional
-from PIL import Image
+from PIL import Image, ImageOps
 import pymupdf
 from docx import Document
 from docx.shared import Pt, Cm
@@ -281,9 +281,12 @@ def append_element_to_body(doc: Document, elem):
         body.append(elem)
 
 
+import concurrent.futures
 import hashlib
 import os
-from typing import Optional
+import threading
+from typing import Optional, Sequence, Tuple
+import numpy as np
 
 # 由构建调度器指定本次运行的缓存位置；延迟创建，避免 import 时写入调用方目录。
 CACHE_DIR: Optional[Path] = None
@@ -304,54 +307,329 @@ def _get_pdf_render_cache_dir() -> Path:
     return CACHE_DIR
 
 
+def _build_pdf_cache_stem(
+    pdf_path: Path,
+    page_idx: int,
+    dpi: int = 300,
+    sanitize_footer: bool = True,
+    crop_whitespace: bool = True,
+    format_hash: str = "",
+    page_geometry: str = "",
+    formatting_strategy: str = "",
+    cache_version: str = "v2",
+    stat_result: Optional[os.stat_result] = None,
+) -> str:
+    stat = stat_result or pdf_path.stat()
+    key = (
+        f"{pdf_path.resolve()}_{stat.st_mtime_ns}_{stat.st_size}_p{page_idx}"
+        f"_dpi{dpi}_sf{int(sanitize_footer)}_cw{int(crop_whitespace)}"
+        f"_fmt{format_hash}_page{page_geometry}_strategy{formatting_strategy}_{cache_version}"
+    )
+    return hashlib.md5(key.encode("utf-8")).hexdigest()
+
+
+def _lookup_cached_page(cache_dir: Path, stem: str) -> Optional[bytes]:
+    for ext in (".png", ".jpg"):
+        candidate = cache_dir / f"{stem}{ext}"
+        if candidate.is_file():
+            return candidate.read_bytes()
+    return None
+
+
+def _has_cached_page(cache_dir: Path, stem: str) -> bool:
+    return (cache_dir / f"{stem}.png").is_file() or (cache_dir / f"{stem}.jpg").is_file()
+
+
+def _should_use_jpeg(img: Image.Image) -> bool:
+    """对高像素彩色/扫描底纹页面选用高质量 JPEG，对白底黑字公文保持无损 PNG。"""
+    if img.width * img.height < 600_000:
+        return False
+    rgb = img if img.mode == "RGB" else img.convert("RGB")
+    arr = np.asarray(rgb)[::4, ::4]
+    if arr.ndim != 3 or arr.shape[2] < 3:
+        return False
+    sample = arr[:, :, :3]
+    white_ratio = float((sample.min(axis=2) >= 245).mean())
+    color_ratio = float((np.ptp(sample, axis=2) > 15).mean())
+    return not (white_ratio >= 0.78 and color_ratio < 0.05)
+
+
+def _encode_rendered_page(img: Image.Image) -> Tuple[bytes, str]:
+    rgb = img if img.mode == "RGB" else img.convert("RGB")
+    buf = io.BytesIO()
+    if _should_use_jpeg(rgb):
+        rgb.save(buf, format="JPEG", quality=91, subsampling=0, optimize=True)
+        return buf.getvalue(), ".jpg"
+    rgb.save(buf, format="PNG", optimize=False)
+    return buf.getvalue(), ".png"
+
+
 def get_cached_pdf_page_image(
     pdf_path: Path,
     page_idx: int,
     dpi: int = 300,
     sanitize_footer: bool = True,
     crop_whitespace: bool = True,
-    cache_version: str = "v1",
+    cache_version: str = "v2",
     format_hash: str = "",
     page_geometry: str = "",
     formatting_strategy: str = "",
+    pdf_doc: Optional[pymupdf.Document] = None,
 ) -> bytes:
     """基于文件修改状态、页面编号、DPI与清洗策略的哈希缓存，避免不同清洗策略复用错误缓存"""
-    stat = pdf_path.stat()
-    # 使用绝对路径与策略哈希，避免不同配置复用错误图片。
-    key = (
-        f"{pdf_path.resolve()}_{stat.st_mtime_ns}_{stat.st_size}_p{page_idx}"
-        f"_dpi{dpi}_sf{int(sanitize_footer)}_cw{int(crop_whitespace)}"
-        f"_fmt{format_hash}_page{page_geometry}_strategy{formatting_strategy}_{cache_version}"
+    cache_dir = _get_pdf_render_cache_dir()
+    stem = _build_pdf_cache_stem(
+        pdf_path,
+        page_idx,
+        dpi=dpi,
+        sanitize_footer=sanitize_footer,
+        crop_whitespace=crop_whitespace,
+        format_hash=format_hash,
+        page_geometry=page_geometry,
+        formatting_strategy=formatting_strategy,
+        cache_version=cache_version,
     )
-    h = hashlib.md5(key.encode('utf-8')).hexdigest()
-    cache_file = _get_pdf_render_cache_dir() / f"{h}.png"
-    
-    if cache_file.exists():
-        return cache_file.read_bytes()
-        
-    pdf_doc = pymupdf.open(str(pdf_path))
-    zoom = dpi / 72.0
-    mat = pymupdf.Matrix(zoom, zoom)
-    page = pdf_doc[page_idx]
-    if sanitize_footer:
-        PdfPageSanitizer.erase_footer_page_number(page, page_idx)
-    
-    pix = page.get_pixmap(matrix=mat, alpha=False)
-    img = Image.open(io.BytesIO(pix.tobytes("png")))
-    if crop_whitespace:
-        img = PdfPageSanitizer.crop_vertical_whitespace(img)
-    
-    buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=False)
-    data = buf.getvalue()
-    
+    cached = _lookup_cached_page(cache_dir, stem)
+    if cached is not None:
+        return cached
+
+    owns_doc = pdf_doc is None
+    if owns_doc:
+        pdf_doc = pymupdf.open(str(pdf_path))
     try:
-        cache_file.write_bytes(data)
+        zoom = dpi / 72.0
+        mat = pymupdf.Matrix(zoom, zoom)
+        page = pdf_doc[page_idx]
+        if sanitize_footer:
+            PdfPageSanitizer.erase_footer_page_number(page, page_idx)
+
+        pix = page.get_pixmap(matrix=mat, colorspace=pymupdf.csRGB, alpha=False)
+        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        if crop_whitespace:
+            img = PdfPageSanitizer.crop_vertical_whitespace(img)
+
+        data, ext = _encode_rendered_page(img)
+    finally:
+        if owns_doc:
+            pdf_doc.close()
+
+    cache_file = cache_dir / f"{stem}{ext}"
+    tmp_file = cache_dir / f"{stem}.{os.getpid()}.{threading.get_ident()}{ext}.tmp"
+    try:
+        tmp_file.write_bytes(data)
+        os.replace(tmp_file, cache_file)
     except Exception:
-        pass
-        
-    pdf_doc.close()
+        try:
+            if tmp_file.exists():
+                tmp_file.unlink()
+        except OSError:
+            pass
     return data
+
+
+def _render_pdf_chunk_worker(task) -> int:
+    (
+        pdf_path_str,
+        page_indices,
+        dpi,
+        sanitize_footer,
+        crop_whitespace,
+        format_hash,
+        page_geometry,
+        formatting_strategy,
+        cache_version,
+        cache_dir_str,
+    ) = task
+    set_pdf_render_cache_dir(Path(cache_dir_str))
+    pdf_path = Path(pdf_path_str)
+    pdf_doc = pymupdf.open(pdf_path_str)
+    try:
+        for page_idx in page_indices:
+            get_cached_pdf_page_image(
+                pdf_path,
+                page_idx,
+                dpi=dpi,
+                sanitize_footer=sanitize_footer,
+                crop_whitespace=crop_whitespace,
+                cache_version=cache_version,
+                format_hash=format_hash,
+                page_geometry=page_geometry,
+                formatting_strategy=formatting_strategy,
+                pdf_doc=pdf_doc,
+            )
+    finally:
+        pdf_doc.close()
+    return len(page_indices)
+
+
+def prefetch_pdf_render_tasks(
+    items: Sequence[Tuple[Path, Optional[Sequence[int]], int, bool, bool, str, str, str]],
+    cache_version: str = "v2",
+    max_workers: Optional[int] = None,
+) -> int:
+    """并行预热多个 PDF 页面的渲染与裁切缓存，已命中缓存的页面直接跳过。"""
+    cache_dir = _get_pdf_render_cache_dir()
+    chunks = []
+    missing_total = 0
+    seen_specs = set()
+
+    for pdf_path, page_indices, dpi, sanitize_footer, crop_whitespace, format_hash, page_geometry, formatting_strategy in items:
+        if not pdf_path.is_file():
+            continue
+        stat = pdf_path.stat()
+        if page_indices is None:
+            doc = pymupdf.open(str(pdf_path))
+            try:
+                indices = list(range(len(doc)))
+            finally:
+                doc.close()
+        else:
+            indices = list(page_indices)
+        missing_indices = []
+        for idx in indices:
+            stem = _build_pdf_cache_stem(
+                pdf_path,
+                idx,
+                dpi=dpi,
+                sanitize_footer=sanitize_footer,
+                crop_whitespace=crop_whitespace,
+                format_hash=format_hash,
+                page_geometry=page_geometry,
+                formatting_strategy=formatting_strategy,
+                cache_version=cache_version,
+                stat_result=stat,
+            )
+            if stem in seen_specs or _has_cached_page(cache_dir, stem):
+                continue
+            seen_specs.add(stem)
+            missing_indices.append(idx)
+        if not missing_indices:
+            continue
+        missing_total += len(missing_indices)
+        chunk_size = 4 if len(missing_indices) > 4 else len(missing_indices)
+        for start in range(0, len(missing_indices), chunk_size):
+            chunks.append((
+                str(pdf_path),
+                missing_indices[start:start + chunk_size],
+                dpi,
+                sanitize_footer,
+                crop_whitespace,
+                format_hash,
+                page_geometry,
+                formatting_strategy,
+                cache_version,
+                str(cache_dir),
+            ))
+
+    if missing_total < 4 or len(chunks) <= 1:
+        return 0
+
+    workers = max_workers or min(8, max(2, os.cpu_count() or 4), len(chunks))
+    rendered = 0
+    try:
+        with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
+            for count in pool.map(_render_pdf_chunk_worker, chunks):
+                rendered += count
+    except Exception:
+        for task in chunks:
+            rendered += _render_pdf_chunk_worker(task)
+    return rendered
+
+
+def prefetch_tree_pdf_pages(
+    tree: Sequence[Dict[str, Any]],
+    source_root: Path,
+    resolved_files: Optional[Dict[str, Path]] = None,
+    context: Optional[RenderContext] = None,
+) -> int:
+    """在串联排版前一次性并行预渲染整棵大纲树中缺失缓存的 PDF 页面。"""
+    resolved_files = resolved_files or {}
+    format_hash = getattr(context.resolved_format, "content_hash", "") if context is not None else ""
+    formatting_strategy = getattr(context.formatting_policy, "mode", "") if context is not None else ""
+    if context is not None:
+        box = context.get_content_box()
+        pdf_geometry = f"{box.page_width_twip}x{box.page_height_twip}:{box.content_width_twip}x{box.content_height_twip}"
+        pptx_geometry = f"{box.page_width_twip}x{box.page_height_twip}"
+    else:
+        pdf_geometry = ""
+        pptx_geometry = ""
+
+    tasks = []
+
+    def _collect(nodes):
+        for node in nodes:
+            ntype = node.get("type", "folder")
+            rel_file = node.get("file")
+            if ntype == "pdf" and rel_file:
+                fpath = resolved_files.get(rel_file, source_root / rel_file)
+                tasks.append((fpath, None, node.get("pdf_dpi", 300), True, True, format_hash, pdf_geometry, formatting_strategy))
+            elif ntype == "pptx" and rel_file:
+                fpath = resolved_files.get(rel_file, (source_root / rel_file).with_suffix(".pdf"))
+                tasks.append((fpath, None, 300, True, True, format_hash, pptx_geometry, formatting_strategy))
+            children = node.get("children")
+            if children:
+                _collect(children)
+
+    _collect(tree)
+    return prefetch_pdf_render_tasks(tasks)
+
+
+def is_blank_rendered_page(img_bytes: bytes) -> bool:
+    """判断渲染后的 PDF 页面图像是否为空白页。"""
+    import numpy as np
+    with Image.open(io.BytesIO(img_bytes)) as img:
+        arr = np.array(img.convert("L"))
+    if arr.size == 0:
+        return True
+    return bool(arr.min() >= 250 or int((arr < 245).sum()) < 15)
+
+
+def estimate_trailing_headings_height_cm(doc: Document, content_width_cm: float = 15.6) -> float:
+    """估算当前页末尾连续标题占用的纵向高度（cm），用于同页图片动态防溢出缩放。"""
+    body_children = list(doc.element.body)
+    heading_elems = []
+    for elem in reversed(body_children):
+        tag = elem.tag
+        if tag == qn("w:tbl"):
+            break
+        if tag == qn("w:sectPr"):
+            # 文档末尾总带有尾随 <w:sectPr>，尚未遇到本页段落前需跳过；若已采集到标题再遇分节符则停止。
+            if heading_elems:
+                break
+            continue
+        if tag != qn("w:p"):
+            continue
+        if elem.xpath(".//w:drawing | .//w:pict"):
+            break
+        txt = "".join(t.text or "" for t in elem.iter(qn("w:t"))).strip()
+        if not txt:
+            if heading_elems:
+                break
+            continue
+        if not elem.xpath(".//w:bookmarkStart"):
+            break
+        heading_elems.append((elem, txt))
+        pPr = elem.find(qn("w:pPr"))
+        pb = pPr.find(qn("w:pageBreakBefore")) if pPr is not None else None
+        if pb is not None and pb.get(qn("w:val"), "true") not in ("0", "false"):
+            break
+
+    if not heading_elems:
+        return 0.0
+
+    chars_per_line = max(12.0, content_width_cm * (23.0 / 15.6))
+    total_pt = 0.0
+    for elem, txt in heading_elems:
+        # 预留约 2 个全角字符的首行缩进宽度
+        display_len = 2.0 + sum(0.55 if ord(ch) < 128 else 1.0 for ch in txt)
+        lines = max(1, int((display_len + chars_per_line - 0.01) // chars_per_line))
+        pPr = elem.find(qn("w:pPr"))
+        sp = pPr.find(qn("w:spacing")) if pPr is not None else None
+        line_pt = int(sp.get(qn("w:line"), 600)) / 20.0 if (sp is not None and sp.get(qn("w:line"))) else 30.0
+        before_pt = int(sp.get(qn("w:before"), 200)) / 20.0 if (sp is not None and sp.get(qn("w:before"))) else 10.0
+        after_pt = int(sp.get(qn("w:after"), 80)) / 20.0 if (sp is not None and sp.get(qn("w:after"))) else 4.0
+        total_pt += lines * line_pt + before_pt + after_pt
+    return total_pt / 28.3465
 
 
 def render_pdf_file(
@@ -361,19 +639,26 @@ def render_pdf_file(
     dpi: int = 300,
     render_context: Optional[RenderContext] = None,
 ):
-    """PDF 页面渲染排版，结合可用高度自适应等比缩放"""
+    """PDF 页面渲染排版，自动跳过空白页并结合同页标题占用高度自适应缩放"""
     pdf_doc = pymupdf.open(str(pdf_path))
     total_pages = len(pdf_doc)
-    
+
+    page_geometry = ""
+    formatting_strategy = ""
+    format_hash = ""
+    if render_context is not None:
+        box = render_context.get_content_box()
+        page_geometry = f"{box.page_width_twip}x{box.page_height_twip}:{box.content_width_twip}x{box.content_height_twip}"
+        formatting_strategy = getattr(render_context.formatting_policy, "mode", "")
+        format_hash = getattr(render_context.resolved_format, "content_hash", "")
+
+    if total_pages >= 4:
+        prefetch_pdf_render_tasks([
+            (pdf_path, list(range(total_pages)), dpi, True, True, format_hash, page_geometry, formatting_strategy)
+        ])
+
+    rendered_pages = []
     for i in range(total_pages):
-        page_geometry = ""
-        formatting_strategy = ""
-        format_hash = ""
-        if render_context is not None:
-            box = render_context.get_content_box()
-            page_geometry = f"{box.page_width_twip}x{box.page_height_twip}:{box.content_width_twip}x{box.content_height_twip}"
-            formatting_strategy = getattr(render_context.formatting_policy, "mode", "")
-            format_hash = getattr(render_context.resolved_format, "content_hash", "")
         img_bytes = get_cached_pdf_page_image(
             pdf_path,
             i,
@@ -381,7 +666,26 @@ def render_pdf_file(
             format_hash=format_hash,
             page_geometry=page_geometry,
             formatting_strategy=formatting_strategy,
+            pdf_doc=pdf_doc,
         )
+        if total_pages > 1 and is_blank_rendered_page(img_bytes):
+            continue
+        rendered_pages.append((i, img_bytes))
+
+    if not rendered_pages and total_pages > 0:
+        img_bytes = get_cached_pdf_page_image(pdf_path, 0, dpi=dpi, pdf_doc=pdf_doc)
+        rendered_pages.append((0, img_bytes))
+
+    content_box = render_context.get_content_box() if render_context is not None else None
+    heading_h_cm = (
+        estimate_trailing_headings_height_cm(
+            doc, content_box.content_width_cm if content_box is not None else 15.6
+        )
+        if has_headings_on_page
+        else 0.0
+    )
+
+    for idx, (orig_i, img_bytes) in enumerate(rendered_pages):
         img = Image.open(io.BytesIO(img_bytes))
         
         p_img = doc.add_paragraph()
@@ -389,7 +693,7 @@ def render_pdf_file(
         pf = p_img.paragraph_format
         # 不插入独立的换页段落：前一张图恰好占满页面时，独立换页段落会自己
         # 溢出成空白页。将换页属性附在下一张实际图片段落上才是原子操作。
-        if i > 0:
+        if idx > 0:
             pf.page_break_before = True
         pf.space_before = Pt(0)
         pf.space_after = Pt(0)
@@ -398,15 +702,17 @@ def render_pdf_file(
         w_px, h_px = img.size
         aspect = h_px / w_px
         
-        rect = pdf_doc[i].rect
-        content_box = render_context.get_content_box() if render_context is not None else None
+        rect = pdf_doc[orig_i].rect
         default_w_cm = content_box.content_width_cm if content_box is not None else (15.6 if rect.width > rect.height else 15.0)
+        total_h_cm = content_box.content_height_cm if content_box is not None else 22.0
         
-        # 首页若与标题同页，按多级标题场景预留足够高度，防止标题成为孤页。
-        if i == 0 and has_headings_on_page:
-            max_h_cm = min(15.5, content_box.content_height_cm) if content_box is not None else 15.5
+        if idx == 0 and has_headings_on_page:
+            if heading_h_cm > 0:
+                max_h_cm = max(8.0, min(total_h_cm - 0.3, total_h_cm - heading_h_cm - 0.8))
+            else:
+                max_h_cm = min(15.5, total_h_cm)
         else:
-            max_h_cm = content_box.content_height_cm if content_box is not None else 22.0
+            max_h_cm = total_h_cm
             
         w_cm = min(default_w_cm, max_h_cm / aspect)
         p_img.add_run().add_picture(io.BytesIO(img_bytes), width=Cm(w_cm))
@@ -1240,6 +1546,27 @@ def render_docx_file(
         raise RuntimeError(f"内嵌目录标题未能写入书签: {', '.join(missing)}")
 
 
+def load_normalized_image_for_insertion(img_path: Path) -> Tuple[Optional[bytes], Tuple[int, int]]:
+    """按 EXIF Orientation 自动转正直插图片，无旋转标记时返回 None 以直接复用原文件字节。"""
+    with Image.open(str(img_path)) as im:
+        try:
+            orientation = int(im.getexif().get(274, 1) or 1)
+        except Exception:
+            orientation = 1
+        if orientation not in (2, 3, 4, 5, 6, 7, 8):
+            return None, im.size
+        transposed = ImageOps.exif_transpose(im)
+        size = transposed.size
+        buf = io.BytesIO()
+        suffix = img_path.suffix.lower()
+        if suffix in (".jpg", ".jpeg"):
+            out_img = transposed if transposed.mode in ("RGB", "L") else transposed.convert("RGB")
+            out_img.save(buf, format="JPEG", quality=92, subsampling=0, optimize=True)
+        else:
+            transposed.save(buf, format="PNG", optimize=False)
+        return buf.getvalue(), size
+
+
 def render_image_file(
     doc: Document,
     img_path: Path,
@@ -1247,7 +1574,7 @@ def render_image_file(
     max_h_cm: Optional[float] = None,
     render_context: Optional[RenderContext] = None,
 ):
-    """图片居中插入，限制最大宽高"""
+    """图片居中插入，自动按 EXIF 转正并限制最大宽高"""
     if render_context is not None:
         box = render_context.get_content_box()
         max_w_cm = max_w_cm if max_w_cm is not None else box.content_width_cm
@@ -1261,16 +1588,16 @@ def render_image_file(
     pf.space_before = Pt(4)
     pf.space_after = Pt(4)
     pf.line_spacing_rule = WD_LINE_SPACING.SINGLE
-    
-    with Image.open(str(img_path)) as im:
-        w_px, h_px = im.size
-        ratio = w_px / h_px
-        
+
+    normalized_bytes, (w_px, h_px) = load_normalized_image_for_insertion(img_path)
+    ratio = w_px / max(1, h_px)
+    source_arg = io.BytesIO(normalized_bytes) if normalized_bytes is not None else str(img_path)
+
     calc_h = max_w_cm / ratio
     if calc_h > max_h_cm:
-        p.add_run().add_picture(str(img_path), height=Cm(max_h_cm))
+        p.add_run().add_picture(source_arg, height=Cm(max_h_cm))
     else:
-        p.add_run().add_picture(str(img_path), width=Cm(max_w_cm))
+        p.add_run().add_picture(source_arg, width=Cm(max_w_cm))
 
 
 def is_standalone_cover_doc(docx_path: Path) -> bool:

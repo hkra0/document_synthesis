@@ -37,7 +37,7 @@ from .renderers import (
     render_docx_file, render_pdf_file, get_cached_pdf_page_image,
     LAST_RENDERED_LANDSCAPE,
     is_standalone_cover_doc, add_invisible_heading_anchor, set_pdf_render_cache_dir,
-    _copy_section_stories,
+    _copy_section_stories, prefetch_tree_pdf_pages,
 )
 from .qa import OfficeExportError
 
@@ -422,30 +422,34 @@ def render_tree_node_recursive(
                 _add_heading_with_context(doc, node, fonts, need_page_break=False, context=context)
                 
                 pdf_doc = pymupdf.open(str(pdf_path))
-                for i in range(len(pdf_doc)):
-                    img_bytes = get_cached_pdf_page_image(
-                        pdf_path,
-                        i,
-                        dpi=300,
-                        format_hash=getattr(context.resolved_format, "content_hash", "") if context else "",
-                        page_geometry=(
-                            f"{context.get_content_box().page_width_twip}x{context.get_content_box().page_height_twip}"
-                            if context else ""
-                        ),
-                        formatting_strategy=getattr(context.formatting_policy, "mode", "") if context else "",
-                    )
-                    p_img = doc.add_paragraph()
-                    p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    pf = p_img.paragraph_format
-                    if i > 0:
-                        pf.page_break_before = True
-                    pf.space_before = Pt(0)
-                    pf.space_after = Pt(0)
-                    pf.line_spacing_rule = WD_LINE_SPACING.SINGLE
-                    pf.line_spacing = None
-                    w_cm = 23.2 if i == 0 else 24.0
-                    r = p_img.add_run()
-                    r.add_picture(io.BytesIO(img_bytes), width=Cm(w_cm))
+                try:
+                    for i in range(len(pdf_doc)):
+                        img_bytes = get_cached_pdf_page_image(
+                            pdf_path,
+                            i,
+                            dpi=300,
+                            format_hash=getattr(context.resolved_format, "content_hash", "") if context else "",
+                            page_geometry=(
+                                f"{context.get_content_box().page_width_twip}x{context.get_content_box().page_height_twip}"
+                                if context else ""
+                            ),
+                            formatting_strategy=getattr(context.formatting_policy, "mode", "") if context else "",
+                            pdf_doc=pdf_doc,
+                        )
+                        p_img = doc.add_paragraph()
+                        p_img.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                        pf = p_img.paragraph_format
+                        if i > 0:
+                            pf.page_break_before = True
+                        pf.space_before = Pt(0)
+                        pf.space_after = Pt(0)
+                        pf.line_spacing_rule = WD_LINE_SPACING.SINGLE
+                        pf.line_spacing = None
+                        w_cm = 23.2 if i == 0 else 24.0
+                        r = p_img.add_run()
+                        r.add_picture(io.BytesIO(img_bytes), width=Cm(w_cm))
+                finally:
+                    pdf_doc.close()
                 if context is not None:
                     context.last_rendered_landscape = True
                 else:
@@ -467,10 +471,16 @@ def render_tree_node_recursive(
                 except Exception:
                     aspect = 1.0
                 
-                # 动态计算安全可用高度（17.5cm），按比例缩放宽度，防止高图被挤到下一页产生单标题孤立
+                # 动态扣减同页上方已堆叠标题高度，既防止多行标题把图片挤到下一页，又避免单行标题页图片过小
+                from .renderers import estimate_trailing_headings_height_cm
                 content_box = context.get_content_box() if context is not None else None
-                max_avail_h_cm = content_box.content_height_cm if content_box is not None else 17.5
                 default_w_cm = content_box.content_width_cm if content_box is not None else 14.8
+                total_h_cm = content_box.content_height_cm if content_box is not None else 22.0
+                heading_h_cm = estimate_trailing_headings_height_cm(doc, default_w_cm)
+                if heading_h_cm > 0:
+                    max_avail_h_cm = max(8.0, min(total_h_cm - 0.3, total_h_cm - heading_h_cm - 0.8))
+                else:
+                    max_avail_h_cm = min(15.5, total_h_cm * 0.72)
                 w_cm = min(default_w_cm, max_avail_h_cm * aspect)
                 
                 p_img = doc.add_paragraph()
@@ -695,6 +705,12 @@ class UnifiedSynthesizer:
                 apply_standard_page_setup(document.sections[0], config.page_setup)
                 setup_footer(document.sections[0], start_page=1, font_en=config.fonts["en"])
             context.last_rendered_landscape = False
+            prefetch_tree_pdf_pages(
+                final_tree,
+                source_path,
+                resolved_files=resolved_files,
+                context=context,
+            )
             for index, node in enumerate(final_tree):
                 render_tree_node_recursive(
                     document,
@@ -774,7 +790,8 @@ class UnifiedSynthesizer:
         qa_summary = None
         page_evidence = {}
         try:
-            set_pdf_render_cache_dir(run_dir / "pdf-render-cache")
+            if previous_cache is None:
+                renderers._get_pdf_render_cache_dir()
             rendered_body = cls.render_body(prepared, run_dir)
             body_path = rendered_body.path
             nodes = list(rendered_body.nodes)

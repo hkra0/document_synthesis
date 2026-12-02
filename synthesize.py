@@ -130,6 +130,21 @@ def print_plan(source_dir: Path, manifest_path: Optional[Path], override_paths: 
         path = node.get("file") or node.get("folder", "")
         print(f"{indent}- [{node.get('type')}] {node.get('title')}  ({path})")
 
+    from lib.source_diagnostics import analyze_project_sources
+    config = load_project_config(
+        source_dir if source_dir.is_dir() else source_dir.parent,
+        manifest_path,
+        project_name=plan["project"],
+        override_paths=override_paths,
+    )
+    diag = analyze_project_sources(source_dir, config=config, nodes=plan["nodes"])
+    if diag["file_count"] > 0:
+        print(
+            f"\n源 DOCX 质量预检: 已扫 {diag['file_count']} 份文档，"
+            f"发现 {diag['finding_count']} 项建议复核（警告 {diag['warning_count']} / 提示 {diag['info_count']}；"
+            f"运行 --diagnose 查看详情）"
+        )
+
 
 def run_doctor(source_dir: Optional[Path] = None, manifest_path: Optional[Path] = None,
                override_paths: Optional[List[Path]] = None) -> int:
@@ -264,6 +279,13 @@ def main() -> int:
     parser.add_argument("--keep-work", action="store_true", help="保留内部构建与诊断产物，不将其作为正式交付物")
     parser.add_argument("--output-dir", help="指定成果输出根目录")
     parser.add_argument("--plan", action="store_true", help="只读扫描并打印构建计划，不调用 Office")
+    parser.add_argument("--diagnose", action="store_true", help="只读检测源 DOCX 误植文字、跳号、孤立书签与落款防拆页，不修改源文件")
+    parser.add_argument("--intake", metavar="DIR", help="只读扫描原始素材目录（ZIP 编码修复、文件名指令解析、EXIF/空白页巡检）")
+    parser.add_argument("--target", metavar="DIR", help="配合 --intake 指定整理输出目录（默认同 --intake）")
+    parser.add_argument("--archive-dir", metavar="DIR", help="配合 --intake --apply 指定原包与被替换旧文件归档目录")
+    parser.add_argument("--apply", action="store_true", help="显式执行 --intake 的安全解包、唯一高置信替换与归档")
+    parser.add_argument("--merge-images", nargs="+", metavar=("OUT_PDF", "IMG"), help="将散页图片合成为单册 PDF（自动按 EXIF 转正并跳过纯白页）")
+    parser.add_argument("--json", action="store_true", help="配合 --diagnose 或 --intake 输出 JSON 结构化报告，便于 Agent 解析")
     parser.add_argument("--doctor", action="store_true", help="检查 Python、Office 和可选输入目录")
     parser.add_argument(
         "--office-backend", choices=["auto", "word", "none"], default=None,
@@ -327,12 +349,47 @@ def main() -> int:
         bool(args.preview_format),
         bool(args.render_preview),
         bool(args.migrate_manifest),
+        bool(args.intake),
+        bool(args.merge_images),
     ]
     if sum(b6_actions) > 1:
-        parser.error("分析与编译操作互斥，一次只能执行一项。")
+        parser.error("分析与编译/预处理操作互斥，一次只能执行一项。")
     if any(b6_actions):
-        if args.all or args.plan or args.doctor or args.project or args.source or args.manifest:
-            parser.error("分析与编译操作不能与常规构建参数 (--project, --source, --all, --plan, --doctor, --manifest) 混用。")
+        if args.all or args.plan or args.diagnose or args.doctor or args.project or args.source or args.manifest:
+            parser.error("分析与编译/预处理操作不能与常规构建参数 (--project, --source, --all, --plan, --diagnose, --doctor, --manifest) 混用。")
+
+    if args.intake:
+        from lib.intake import apply_intake_plan, format_intake_report, inspect_staging_directory
+
+        raw_dir = Path(args.intake).resolve()
+        if not raw_dir.is_dir():
+            print(f"[错误] --intake 目录不存在: {raw_dir}")
+            return 2
+        target_dir = Path(args.target).resolve() if args.target else raw_dir
+        if args.apply:
+            archive_dir = Path(args.archive_dir).resolve() if args.archive_dir else (DEFAULT_INPUT_DIR / "archived" / f"{raw_dir.name}_原始文件").resolve()
+            result = apply_intake_plan(raw_dir, target_dir, archive_dir, extract_zips=True, apply_replacements=True)
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(f"已完成安全整理与归档（共执行 {len(result['actions'])} 项动作，归档目录: {archive_dir}）")
+                for act in result["actions"]:
+                    print(f"  - {act}")
+            return 0
+        report = inspect_staging_directory(raw_dir, target_dir=target_dir)
+        print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else format_intake_report(report))
+        return 0
+
+    if args.merge_images:
+        if len(args.merge_images) < 2:
+            parser.error("--merge-images 至少需要输出 PDF 路径和 1 张图片路径。")
+        from lib.intake import merge_images_to_pdf
+
+        pdf_out = Path(args.merge_images[0]).resolve()
+        imgs = [Path(p).resolve() for p in args.merge_images[1:]]
+        result = merge_images_to_pdf(imgs, pdf_out)
+        print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else f"已合成 PDF: {result['pdf_out']}（保留 {result['pages_kept']} 页，跳过纯白页 {len(result['skipped_blank'])} 张）")
+        return 0
 
     if args.analyze_format:
         if not args.analysis_dir:
@@ -509,6 +566,8 @@ def main() -> int:
         parser.error("--all 不能与 --source 同时使用")
     if args.plan and args.all:
         parser.error("--plan 一次只能检查一个项目或 --source")
+    if args.diagnose and args.all:
+        parser.error("--diagnose 一次只能检测一个项目或 --source")
     if args.doctor and args.all:
         parser.error("--doctor 一次只能检查一个项目或 --source")
 
@@ -532,6 +591,31 @@ def main() -> int:
         if (manifest_path or override_paths) and not source_dir:
             parser.error("带配置的 --doctor 需要 --source 或 --project")
         return run_doctor(source_dir, manifest_path, override_paths)
+    if args.diagnose:
+        if not source_dir:
+            print("[错误] --diagnose 需要 --source 或 --project。")
+            return 2
+        from lib.source_diagnostics import analyze_project_sources, format_diagnostics_report
+
+        try:
+            try:
+                plan = UnifiedSynthesizer.plan(source_dir, manifest_path, override_paths=override_paths)
+                config = load_project_config(
+                    source_dir if source_dir.is_dir() else source_dir.parent,
+                    manifest_path,
+                    project_name=plan["project"],
+                    override_paths=override_paths,
+                )
+                report = analyze_project_sources(source_dir, config=config, nodes=plan["nodes"])
+            except BuildError:
+                if not (source_dir.is_file() and source_dir.suffix.lower() == ".docx"):
+                    raise
+                report = analyze_project_sources(source_dir)
+            print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else format_diagnostics_report(report))
+            return 0
+        except (ConfigError, BuildError) as exc:
+            print(f"[错误] 诊断失败: {exc}")
+            return 1
     if args.plan:
         if not source_dir:
             print("[错误] --plan 需要 --source 或 --project。")

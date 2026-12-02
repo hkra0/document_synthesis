@@ -86,6 +86,32 @@ class FormattingModesTest(unittest.TestCase):
         self.assertNotEqual(img_sanitized, img_unsanitized)
         self.assertNotEqual(img_sanitized, img_uncropped)
 
+    def test_rotated_pdf_footer_sanitization_respects_derotation_and_preserves_content(self):
+        """旋转页面清洗页码必须经过逆旋转映射，不得在页面中部画出竖向白条或误删非页码文本。"""
+        import numpy as np
+        from PIL import Image
+        import io
+        from lib.renderers import get_cached_pdf_page_image, set_pdf_render_cache_dir
+
+        pdf_path = self.root / "rotated_cert.pdf"
+        pdf_doc = pymupdf.open()
+        # 构造 rotation=270 的横向证书页（显示尺寸 500x350）
+        page = pdf_doc.new_page(width=350, height=500)
+        page.set_rotation(270)
+        # 在显示坐标系中央写入黑色横线/正文，以及底部非页码条码文本
+        page.draw_rect(pymupdf.Rect(50, 120, 450, 220) * page.derotation_matrix, color=(0, 0, 0), fill=(0.2, 0.2, 0.2))
+        page.insert_text(pymupdf.Point(180, 330) * page.derotation_matrix, "*2023225699452*", fontsize=10, rotate=270)
+        pdf_doc.save(str(pdf_path))
+        pdf_doc.close()
+
+        set_pdf_render_cache_dir(self.root / "cache_rot")
+        raw_bytes = get_cached_pdf_page_image(pdf_path, 0, dpi=72, sanitize_footer=False, crop_whitespace=False)
+        san_bytes = get_cached_pdf_page_image(pdf_path, 0, dpi=72, sanitize_footer=True, crop_whitespace=False)
+
+        raw_arr = np.array(Image.open(io.BytesIO(raw_bytes)).convert("RGB"))
+        san_arr = np.array(Image.open(io.BytesIO(san_bytes)).convert("RGB"))
+        self.assertTrue(np.array_equal(raw_arr, san_arr), "旋转证书页中的正文和条码不得被页脚清洗抹白")
+
     def test_unsupported_capability_in_format_package_diagnosed(self):
         """测试格式包声明当前不支持的高阶能力时，在解析阶段给出明确诊断而非静默吞下"""
         import json
@@ -174,6 +200,58 @@ class FormattingModesTest(unittest.TestCase):
         )
         self.assertIsNotNone(managed._p.find(".//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}pStyle"))
         self.assertEqual(preserved._p.xml, before)
+
+    def test_adaptive_page_encoding_selects_png_for_text_and_jpeg_for_color_scans(self):
+        """白底黑白文档保留无损 PNG，大尺寸彩色扫描背景自动选用高画质 JPEG。"""
+        import numpy as np
+        from PIL import Image
+        import io
+        from lib.renderers import _encode_rendered_page
+
+        white_arr = np.full((1000, 800, 3), 255, dtype=np.uint8)
+        white_arr[100:120, 80:720] = 20
+        white_bytes, white_ext = _encode_rendered_page(Image.fromarray(white_arr))
+        self.assertEqual(white_ext, ".png")
+        self.assertEqual(Image.open(io.BytesIO(white_bytes)).size, (800, 1000))
+
+        scan_arr = np.full((1000, 800, 3), [232, 218, 196], dtype=np.uint8)
+        scan_arr[200:500, 150:650] = [190, 60, 45]
+        scan_bytes, scan_ext = _encode_rendered_page(Image.fromarray(scan_arr))
+        self.assertEqual(scan_ext, ".jpg")
+        self.assertEqual(Image.open(io.BytesIO(scan_bytes)).size, (800, 1000))
+
+    def test_prefetch_pdf_render_tasks_warms_persistent_cache(self):
+        """多页 PDF 预热应在缓存目录下产出全部页面的渲染文件。"""
+        from lib.renderers import prefetch_pdf_render_tasks, _has_cached_page, _build_pdf_cache_stem
+
+        pdf_path = self.root / "multi5.pdf"
+        pdf_doc = pymupdf.open()
+        for i in range(5):
+            page = pdf_doc.new_page(width=400, height=550)
+            page.insert_text((60, 100), f"Page {i + 1}", fontsize=14)
+        pdf_doc.save(str(pdf_path))
+        pdf_doc.close()
+
+        cache_dir = self.root / "prefetch_cache"
+        set_pdf_render_cache_dir(cache_dir)
+        rendered = prefetch_pdf_render_tasks([
+            (pdf_path, None, 100, True, True, "", "", "")
+        ])
+        self.assertEqual(rendered, 5)
+        for i in range(5):
+            stem = _build_pdf_cache_stem(pdf_path, i, dpi=100)
+            self.assertTrue(_has_cached_page(cache_dir, stem))
+
+    def test_mac_inspection_script_skips_pdf_export_when_measuring_only(self):
+        """只测书签模式生成的 AppleScript 不得执行整本 PDF 导出。"""
+        from lib.office.mac_applescript import _inspection_script
+
+        script_only = _inspection_script(self.root / "a.docx", None, ["_Synth_body"], export_pdf=False)
+        self.assertIn("repaginate inspectionDoc", script_only)
+        self.assertNotIn("file format format PDF", script_only)
+
+        script_full = _inspection_script(self.root / "a.docx", self.root / "a.pdf", ["_Synth_body"], export_pdf=True)
+        self.assertIn("file format format PDF", script_full)
 
 
 if __name__ == "__main__":

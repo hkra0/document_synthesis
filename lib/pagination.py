@@ -219,6 +219,29 @@ def _replace_pdf_with_retry(
     ) from last_exc
 
 
+def measure_document_bookmarks(docx_path, bookmark_names):
+    """快速仅测书签物理/打印页码，若当前后端不支持则返回 None。"""
+    source = Path(docx_path).resolve()
+    names = list(bookmark_names)
+    if len(set(names)) != len(names) or any(
+        not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,39}", name)
+        for name in names
+    ):
+        raise OfficeExportError("分页书签名称必须唯一，且符合 Word 书签命名规则。")
+    validate_document_structure(source, names)
+    available, reason = word_export_status()
+    if not available:
+        raise OfficeExportError(reason)
+
+    backend = get_backend()
+    if getattr(backend, "fidelity", None) != "exact" or not hasattr(backend, "measure_bookmarks"):
+        return None
+    try:
+        return backend.measure_bookmarks(source, names)
+    except (OfficeBackendError, OSError) as exc:
+        raise OfficeExportError(str(exc)) from exc
+
+
 def inspect_document(docx_path, pdf_path, bookmark_names):
     """Export final DOCX and return 1-based physical/printed pages by bookmark.
 

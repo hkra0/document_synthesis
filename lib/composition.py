@@ -45,6 +45,9 @@ class _BoundariesDict(dict):
         from .document_parts import get_part_boundary_bookmark
         return get_part_boundary_bookmark(key, is_start=True)
 
+    def get(self, key, default=None):
+        return self[key]
+
 
 BOUNDARIES = _BoundariesDict()
 
@@ -271,10 +274,10 @@ def build_cover(config):
         if getattr(config, "schema_version", 1) < 3:
             apply_standard_page_setup(doc.sections[0], config.page_setup)
         for field, text, size, before, after, color in (
-            ("header_title", config.cover.get("header_title") or "", 16, 36, 12, None),
-            ("sub_title", config.cover.get("sub_title") or "", 18, 10, 36, None),
-            ("main_title", title, 26, 30, 70, RGBColor(192, 0, 0)),
-            ("author", config.cover.get("author") or "", 16, 0, 12, None),
+            ("header_title", config.cover.get("header_title") or "", 16, 36, 14, None),
+            ("sub_title", config.cover.get("sub_title") or "", 18, 12, 48, None),
+            ("main_title", title, 28, 48, 140, RGBColor(192, 0, 0)),
+            ("author", config.cover.get("author") or "", 16, 20, 14, None),
             ("date", config.cover.get("date") or "", 16, 0, 0, None),
         ):
             if not text:
@@ -366,12 +369,22 @@ def append_toc(doc, config, spec, nodes, pages, draft=False):
             role_name=config.resolved_format.toc.title_role,
         )
     else:
+        super_title = (spec.get("toc", {}).get("super_title") or "").strip()
+        if super_title:
+            p_super = doc.add_paragraph()
+            p_super.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p_super.paragraph_format.space_before = Pt(12)
+            p_super.paragraph_format.space_after = Pt(6)
+            set_run_fonts(p_super.add_run(super_title), config.fonts["title"], 22, bold=True, font_en=config.fonts["en"])
+            add_bookmark(p_super._p, BOUNDARIES["toc"], 900000)
+
         p = doc.add_paragraph()
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        p.paragraph_format.space_before = Pt(18)
-        p.paragraph_format.space_after = Pt(16)
-        set_run_fonts(p.add_run("目  录"), config.fonts["title"], 22, bold=True, font_en=config.fonts["en"])
-        add_bookmark(p._p, BOUNDARIES["toc"], 900000)
+        p.paragraph_format.space_before = Pt(6 if super_title else 18)
+        p.paragraph_format.space_after = Pt(12 if super_title else 16)
+        set_run_fonts(p.add_run("目  录"), config.fonts["title"], 18 if super_title else 22, bold=True, font_en=config.fonts["en"])
+        if not super_title:
+            add_bookmark(p._p, BOUNDARIES["toc"], 900000)
     from .styles import add_toc_entry_with_hyperlink
     reference = spec.get("toc", {}).get("reference")
     # 跨文件的 PAGEREF 不成立：引用另一份交付物的目录在草稿中只写占位符。
@@ -475,6 +488,37 @@ class FrontImporter(PackageImporter):
         )
 
 
+def _strip_conflicting_mirror_margins(doc: Document) -> bool:
+    """当含多节文档的非 oddPage/evenPage 分节重启页码时，自动剥离底包 settings.xml 的 mirrorMargins。
+
+    否则 Word 会在封面（奇数页）与重启 start="1" 的后续分节之间按双面镜像页规则隐式插入空白偶数页。
+    """
+    if len(doc.sections) <= 1:
+        return False
+    has_restarting_non_duplex_section = False
+    for section in list(doc.sections)[1:]:
+        sect_pr = section._sectPr
+        pg_num = sect_pr.find(qn("w:pgNumType"))
+        if pg_num is None or pg_num.get(qn("w:start")) is None:
+            continue
+        sec_type = sect_pr.find(qn("w:type"))
+        sec_val = sec_type.get(qn("w:val")) if sec_type is not None else "nextPage"
+        if sec_val not in ("oddPage", "evenPage"):
+            has_restarting_non_duplex_section = True
+            break
+    if not has_restarting_non_duplex_section:
+        return False
+    try:
+        settings_el = doc.settings.element
+    except Exception:
+        return False
+    removed = False
+    for node in list(settings_el.findall(qn("w:mirrorMargins"))):
+        settings_el.remove(node)
+        removed = True
+    return removed
+
+
 def assemble_document(config, spec, body_path, nodes, pages, out_path, odd_page_padding=None, draft=False):
     parts = spec["parts"]
     is_legacy = set(parts).issubset({"cover", "toc", "body"}) and not getattr(config, "regions", None) and not getattr(config, "page_sequences", None)
@@ -546,9 +590,14 @@ def assemble_document(config, spec, body_path, nodes, pages, out_path, odd_page_
                 seen_sequences.add(seq_id)
 
             if pkind == "cover":
-                pdoc = build_cover(config)
-                if pid != "cover":
+                part_template = getattr(part_def, "template", None) if part_def else None
+                if part_template:
+                    pdoc = Document(str(part_template))
                     mark_start(pdoc, pid)
+                else:
+                    pdoc = build_cover(config)
+                    if pid != "cover":
+                        mark_start(pdoc, pid)
                 mark_end(pdoc, pid)
                 _clear_front_footers(pdoc)
                 built_parts.append((pid, pkind, pdoc, part_def))
@@ -568,8 +617,11 @@ def assemble_document(config, spec, body_path, nodes, pages, out_path, odd_page_
                 mark_end(pdoc, pid)
                 built_parts.append((pid, pkind, pdoc, part_def))
             else:  # content
+                source_file = getattr(part_def, "source_file", None) if part_def else None
                 source_region = part_def.source_region if part_def else None
-                if source_region:
+                if source_file:
+                    pdoc = Document(str(source_file))
+                elif source_region:
                     if source_body_doc is None:
                         raise SelectionError(
                             f"内容部件 '{pid}' 声明了选区 '{source_region}'，但正文源文件不可用"
@@ -680,6 +732,7 @@ def assemble_document(config, spec, body_path, nodes, pages, out_path, odd_page_
                         imported_next_sectPr.append(next_type)
                     next_type.set(qn("w:val"), sec_type)
                     result.element.body.replace(curr_sectPr, imported_next_sectPr)
+    _strip_conflicting_mirror_margins(result)
     renumber_bookmarks(result)
     # Drawing IDs also share a document namespace across imported parts.
     for index, element in enumerate(result.element.body.iter(qn("wp:docPr")), 1):

@@ -72,8 +72,18 @@ def _word_access_directory() -> Path:
     return directory.resolve()
 
 
-def _inspection_script(docx_path: Path, pdf_path: Path, bookmark_names: Sequence[str]) -> str:
+def _inspection_script(
+    docx_path: Path,
+    pdf_path: Optional[Path],
+    bookmark_names: Sequence[str],
+    export_pdf: bool = True,
+) -> str:
     names = ", ".join('"' + _applescript_string(name) + '"' for name in bookmark_names)
+    export_stmt = (
+        f'save as inspectionDoc file name "{_applescript_string(str(pdf_path))}" file format format PDF'
+        if export_pdf and pdf_path is not None
+        else "-- skip PDF export on intermediate bookmark-only pass"
+    )
     return f'''
 with timeout of 600 seconds
     tell application "Microsoft Word"
@@ -97,7 +107,7 @@ with timeout of 600 seconds
             -- dictionary accepts `save as` on a document reference, while
             -- the `active document` property expression can reject the same
             -- command with error -1708 during a real automation run.
-            save as inspectionDoc file name "{_applescript_string(str(pdf_path))}" file format format PDF
+            {export_stmt}
             close inspectionDoc saving no
             set inspectionDoc to missing value
             set display alerts to previousAlerts
@@ -317,6 +327,41 @@ class MacAppleScriptBackend:
                     pass
                 except OSError:
                     pass
+
+    def measure_bookmarks(
+        self, docx: Path, names: Sequence[str]
+    ) -> Dict[str, Dict[str, int]]:
+        """仅让 Word 重排并读取书签物理/打印页码，不导出整本 PDF（用于首轮目录收敛）。"""
+        from lib.pagination import _parse_page_map
+
+        stat = self.static_status()
+        if not stat.available:
+            raise OfficeBackendError(stat.reason)
+
+        access_dir = _word_access_directory()
+        access_token = uuid.uuid4().hex
+        working_docx = access_dir / f"measure-{access_token}.docx"
+
+        try:
+            shutil.copy2(docx.resolve(), working_docx)
+            script = _inspection_script(working_docx, None, names, export_pdf=False)
+            result = self._execute_subprocess(["osascript", "-e", script], timeout=620)
+            if result.returncode:
+                detail = (result.stderr or result.stdout).strip()
+                message = _automation_failure_message(detail)
+                if "-1708" in detail:
+                    message += " 请检查 Word 是否出现 Grant File Access（文件夹访问授权）提示；该权限与 Automation 权限不同。"
+                raise OfficeBackendError(message)
+            return _parse_page_map(result.stdout, list(names), 10**6)
+        except subprocess.TimeoutExpired as exc:
+            raise OfficeTimeoutError("等待 Word 书签分页测量超时；请检查 Word 是否有模态对话框。") from exc
+        finally:
+            try:
+                working_docx.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
 
     def inspect_bookmarks(
         self, docx: Path, pdf: Path, names: Sequence[str]

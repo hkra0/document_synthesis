@@ -1047,10 +1047,12 @@ def verify_content_integrity(
         )
 
     def table_key(table: TableTopology) -> Tuple[Any, ...]:
+        # restyle 模式下 adapt_table_to_content_box 会按版心等比缩放过宽列宽，
+        # 因此拓扑校验核对行列数、网格列数与逐格文本，不把合法列宽缩放误判为丢失。
         return (
             table.row_count,
             table.col_count,
-            tuple(table.grid_widths),
+            len(table.grid_widths),
             tuple(table.cell_texts),
         )
 
@@ -1542,7 +1544,21 @@ def build_expected_inventory(prepared: Any, spec: Optional[Dict[str, Any]] = Non
             )
             inventories.append(extract_semantic_inventory(sliced))
     else:
-        inventories = [extract_semantic_inventory(path) for path in source_paths]
+        # 若 selected_parts 包含独立 source_file 的前置/后置 content 部件，按部件顺序汇总期望清单
+        part_inventories: List[SemanticInventory] = []
+        seen_body_sources = False
+        for part_id in selected_parts:
+            part_def = part_registry.get(part_id)
+            p_kind = getattr(part_def, "kind", None) if part_def is not None else ("content" if part_id == "body" else None)
+            p_src = getattr(part_def, "source_file", None) if part_def is not None else None
+            if p_kind == "content" and p_src and Path(p_src).is_file():
+                part_inventories.append(extract_semantic_inventory(Path(p_src)))
+            elif p_kind == "content" and not seen_body_sources:
+                part_inventories.extend(extract_semantic_inventory(path) for path in source_paths)
+                seen_body_sources = True
+        if not seen_body_sources and not part_inventories:
+            part_inventories = [extract_semantic_inventory(path) for path in source_paths]
+        inventories = part_inventories
 
     semantic = merge_semantic_inventories(inventories)
     nodes = list(getattr(prepared, "nodes", ()) or ())
@@ -1577,7 +1593,15 @@ def build_expected_inventory(prepared: Any, spec: Optional[Dict[str, Any]] = Non
                 base = base.parent
             image_path = (base / str(node["file"])).resolve()
             if image_path.is_file():
-                fingerprint = compute_file_sha256(image_path)
+                from . import renderers
+
+                normalized_bytes, _ = renderers.load_normalized_image_for_insertion(image_path)
+                if normalized_bytes is not None:
+                    fingerprint = hashlib.sha256(normalized_bytes).hexdigest()
+                    rule = "explicit_image_node_exif_normalized"
+                else:
+                    fingerprint = compute_file_sha256(image_path)
+                    rule = "explicit_image_node"
                 generated_media[fingerprint] += 1
                 generated_objects.append({
                     "part_id": "body",
@@ -1585,15 +1609,87 @@ def build_expected_inventory(prepared: Any, spec: Optional[Dict[str, Any]] = Non
                     "story_type": "body",
                     "fingerprint": fingerprint,
                     "count": 1,
-                    "rule": "explicit_image_node",
+                    "rule": rule,
                     "source_file": str(image_path),
                     "source_node_title": title or "",
                 })
+        elif node.get("type") == "pdf" and node.get("file"):
+            base = Path(getattr(prepared, "source_path", "."))
+            if base.is_file():
+                base = base.parent
+            pdf_path = (base / str(node["file"])).resolve()
+            if pdf_path.is_file():
+                import tempfile
+                import pymupdf
+                from . import renderers
+                from .layout import RenderContext
+
+                cfg_obj = getattr(prepared, "config", None)
+                page_geometry = ""
+                formatting_strategy = ""
+                format_hash = ""
+                if cfg_obj is not None and getattr(cfg_obj, "resolved_format", None) is not None:
+                    ctx = RenderContext.from_config(cfg_obj, source_dir=base)
+                    box = ctx.get_content_box()
+                    page_geometry = f"{box.page_width_twip}x{box.page_height_twip}:{box.content_width_twip}x{box.content_height_twip}"
+                    formatting_strategy = getattr(ctx.formatting_policy, "mode", "")
+                    format_hash = getattr(ctx.resolved_format, "content_hash", "")
+
+                prev_cache = renderers.CACHE_DIR
+                if prev_cache is None:
+                    renderers._get_pdf_render_cache_dir()
+                try:
+                    pdf_doc = pymupdf.open(str(pdf_path))
+                    try:
+                        dpi = node.get("pdf_dpi", 300)
+                        total_pages = len(pdf_doc)
+                        if total_pages >= 4:
+                            renderers.prefetch_pdf_render_tasks([
+                                (pdf_path, list(range(total_pages)), dpi, True, True, format_hash, page_geometry, formatting_strategy)
+                            ])
+                        kept_pages = []
+                        for page_idx in range(total_pages):
+                            img_bytes = renderers.get_cached_pdf_page_image(
+                                pdf_path,
+                                page_idx,
+                                dpi=dpi,
+                                format_hash=format_hash,
+                                page_geometry=page_geometry,
+                                formatting_strategy=formatting_strategy,
+                                pdf_doc=pdf_doc,
+                            )
+                            if total_pages > 1 and renderers.is_blank_rendered_page(img_bytes):
+                                continue
+                            kept_pages.append(img_bytes)
+                        if not kept_pages and total_pages > 0:
+                            kept_pages.append(renderers.get_cached_pdf_page_image(pdf_path, 0, dpi=dpi, pdf_doc=pdf_doc))
+                        for img_bytes in kept_pages:
+                            fingerprint = hashlib.sha256(img_bytes).hexdigest()
+                            generated_media[fingerprint] += 1
+                            generated_objects.append({
+                                "part_id": "body",
+                                "kind": "image",
+                                "story_type": "body",
+                                "fingerprint": fingerprint,
+                                "count": 1,
+                                "rule": "rendered_pdf_page",
+                                "source_file": str(pdf_path),
+                                "source_node_title": title or "",
+                            })
+                    finally:
+                        pdf_doc.close()
+                finally:
+                    renderers.CACHE_DIR = prev_cache
 
     # Template media are generated in the cover part and are not source
     # content.  Their exact fingerprint and occurrence count form a finite
     # allowance; they are never allowed globally across the whole document.
     cover_template = getattr(prepared, "cover_template_path", None)
+    if not cover_template:
+        prepared_cfg = getattr(prepared, "config", None)
+        cfg_cover = getattr(prepared_cfg, "cover", None) or {}
+        if isinstance(cfg_cover, dict) and cfg_cover.get("mode") == "static_template":
+            cover_template = cfg_cover.get("template")
     if cover_template and Path(cover_template).is_file():
         template_inventory = extract_semantic_inventory(Path(cover_template))
         for occurrence in template_inventory.media_occurrences:
@@ -1610,6 +1706,29 @@ def build_expected_inventory(prepared: Any, spec: Optional[Dict[str, Any]] = Non
                 "source_part_uri": occurrence.part_uri,
                 "source_host_element": occurrence.host_element,
             })
+
+    # 额外静态封面/封底模板部件（如 back_cover）的嵌入图片同样属于有限部件白名单
+    for part_id in selected_parts:
+        part_def = part_registry.get(part_id)
+        part_tpl = getattr(part_def, "template", None) if part_def is not None else None
+        if part_tpl and Path(part_tpl).is_file() and getattr(part_def, "kind", None) == "cover":
+            if cover_template and Path(part_tpl).resolve() == Path(cover_template).resolve() and part_id == "cover":
+                continue
+            tpl_inv = extract_semantic_inventory(Path(part_tpl))
+            for occurrence in tpl_inv.media_occurrences:
+                generated_media[occurrence.fingerprint] += 1
+                generated_objects.append({
+                    "part_id": part_id,
+                    "kind": occurrence.kind,
+                    "story_type": occurrence.story_type,
+                    "fingerprint": occurrence.fingerprint,
+                    "host_text": occurrence.host_text,
+                    "local_index": occurrence.local_index,
+                    "count": 1,
+                    "rule": "part_template_occurrence",
+                    "source_part_uri": occurrence.part_uri,
+                    "source_host_element": occurrence.host_element,
+                })
 
     coverage = {
         "source_files": len(source_paths),

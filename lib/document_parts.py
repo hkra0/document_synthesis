@@ -32,6 +32,8 @@ class DocumentPart:
     section_type: str = "nextPage"  # "nextPage" | "oddPage" | "evenPage" | "continuous"
     page_sequence: Optional[str] = None
     include_in_toc: bool = True
+    template: Optional[str] = None
+    source_file: Optional[str] = None
 
     def __post_init__(self):
         if self.kind == "toc":

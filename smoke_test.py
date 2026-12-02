@@ -306,17 +306,35 @@ def _test_project(
                 parts_registry.get(p) and parts_registry[p].kind == "content" for p in parts
             )
 
+        def has_part_source_files(parts):
+            return any(
+                parts_registry.get(p)
+                and parts_registry[p].kind == "content"
+                and getattr(parts_registry[p], "source_file", None)
+                for p in parts
+            )
+
+        cover_cfg = getattr(cfg, "cover", None) if cfg is not None else None
+        cover_tpl_path = (
+            Path(cover_cfg["template"])
+            if isinstance(cover_cfg, dict)
+            and cover_cfg.get("mode") == "static_template"
+            and cover_cfg.get("template")
+            else None
+        )
         prepared_view = prepared_for_verification or SimpleNamespace(
-            source_order=tuple(str(source) for source in source_docx),
+            source_path=source,
+            source_order=tuple(str(source_item) for source_item in source_docx),
             source_docx_path=source_docx[0] if len(source_docx) == 1 else None,
             nodes=tuple(nodes),
             parts=parts_registry,
-            config=SimpleNamespace(regions={}),
+            config=cfg or SimpleNamespace(regions={}),
+            cover_template_path=cover_tpl_path,
         )
         expected_by_delivery = {
             spec["id"]: build_expected_inventory(prepared_view, spec=spec)
             for spec, _ in paths
-            if has_content_part(spec["parts"]) and source_docx
+            if has_content_part(spec["parts"]) and (source_docx or has_part_source_files(spec["parts"]))
         }
 
         ordered = sorted(paths, key=lambda pair: not has_content_part(pair[0]["parts"]))

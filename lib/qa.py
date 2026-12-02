@@ -239,6 +239,7 @@ def run_qa_assertions(pdf_path: str, ignore_front_pages: int = 4, page_roles=Non
     def has_visible_page_content(page: pymupdf.Page) -> bool:
         """识别无文本的扫描件/凭证页，避免把有效位图误判为空白。"""
         # 排除页脚区域，避免仅凭页码把真正空白页判为有内容。
+        import numpy as np
         rect = page.rect
         content_rect = pymupdf.Rect(rect.x0, rect.y0, rect.x1, rect.y0 + rect.height * 0.9)
         pix = page.get_pixmap(
@@ -247,8 +248,8 @@ def run_qa_assertions(pdf_path: str, ignore_front_pages: int = 4, page_roles=Non
             alpha=False,
             clip=content_rect,
         )
-        samples = pix.samples
-        dark_samples = sum(1 for value in samples[::3] if value < 245)
+        samples = np.frombuffer(pix.samples, dtype=np.uint8)
+        dark_samples = int((samples[::3] < 245).sum())
         return dark_samples > max(12, (pix.width * pix.height) // 10000)
 
     def is_header_footer_page_num(line_str: str) -> bool:

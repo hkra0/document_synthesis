@@ -8,7 +8,14 @@ from docx import Document
 from docx.oxml.ns import qn
 
 from .composition import BOUNDARIES, assemble_document, toc_nodes
-from .pagination import inspect_document, page_records_from_map, validate_document_structure
+from .pagination import (
+    inspect_document,
+    measure_document_bookmarks,
+    page_records_from_map,
+    validate_document_structure,
+)
+
+_DEFAULT_INSPECT_DOCUMENT = inspect_document
 from .pagination_types import format_page_number
 from .qa import OfficeExportError, run_qa_assertions
 from .field_updater import required_pageref_targets, verify_final_field_caches
@@ -352,29 +359,33 @@ def validate_measured_delivery(path, spec, nodes, pdf_path, page_map, reference_
             for p in content_parts
         ) if parts_registry else False
         previous_by_sequence = {}
-        for part_name in content_parts:
-            record = page_map[BOUNDARIES[part_name]]
+        for part_name in spec["parts"]:
+            boundary = BOUNDARIES[part_name]
+            if boundary not in page_map:
+                continue
+            record = page_map[boundary]
             part_def = parts_registry.get(part_name) if parts_registry else None
             sequence_id = getattr(part_def, "page_sequence", None) if part_def else None
             sequence = page_sequences.get(sequence_id) if sequence_id else None
             if sequence:
-                if sequence.start is not None and record["printed_page"] != sequence.start:
-                    raise OfficeExportError(
-                        f"页码序列起始值不符: {part_name} / 预期 {sequence.start} / 实测 {record['printed_page']}"
-                    )
-                expected_label = format_page_number(record["printed_page"], sequence.format)
-                if record.get("expected_label") != expected_label:
-                    raise OfficeExportError(
-                        f"页码标签格式不符: {part_name} / 预期 {expected_label} / 当前 {record.get('expected_label')}"
-                    )
                 previous = previous_by_sequence.get(sequence_id)
-                if previous and sequence.start is None:
+                if previous is None:
+                    if sequence.start is not None and record["printed_page"] != sequence.start:
+                        raise OfficeExportError(
+                            f"页码序列起始值不符: {part_name} / 预期 {sequence.start} / 实测 {record['printed_page']}"
+                        )
+                else:
                     previous_page, previous_value = previous
                     expected_value = previous_value + max(1, record["physical_page"] - previous_page)
                     if record["printed_page"] != expected_value:
                         raise OfficeExportError(
                             f"页码序列未连续: {part_name} / 预期 {expected_value} / 实测 {record['printed_page']}"
                         )
+                expected_label = format_page_number(record["printed_page"], sequence.format)
+                if record.get("expected_label") != expected_label:
+                    raise OfficeExportError(
+                        f"页码标签格式不符: {part_name} / 预期 {expected_label} / 当前 {record.get('expected_label')}"
+                    )
                 previous_by_sequence[sequence_id] = (record["physical_page"], record["printed_page"])
         if not has_custom_seq:
             if first["printed_page"] != 1:
@@ -498,7 +509,14 @@ def build_deliveries(
                 if expected_delivery.ordered_nodes:
                     stamp_output_occurrences(path, expected_delivery)
             validate_delivery_structure(path, spec, nodes, parts_registry=parts_registry)
-            page_map = inspect_document(path, pdf_path, measured_names)
+            pdf_exported_this_pass = True
+            page_map = None
+            if has_toc and not guess and inspect_document is _DEFAULT_INSPECT_DOCUMENT:
+                page_map = measure_document_bookmarks(path, measured_names)
+                if page_map is not None:
+                    pdf_exported_this_pass = False
+            if page_map is None:
+                page_map = inspect_document(path, pdf_path, measured_names)
             # Templates or imported front matter may introduce a PAGEREF that
             # was not present in the reusable body. Discover those targets
             # from the assembled file and measure them before accepting this
@@ -508,7 +526,11 @@ def build_deliveries(
             if new_targets:
                 field_target_names = list(dict.fromkeys(field_target_names + new_targets))
                 measured_names = list(dict.fromkeys(measured_names + new_targets))
-                page_map = inspect_document(path, pdf_path, measured_names)
+                if not pdf_exported_this_pass:
+                    page_map = measure_document_bookmarks(path, measured_names)
+                if page_map is None or pdf_exported_this_pass:
+                    page_map = inspect_document(path, pdf_path, measured_names)
+                    pdf_exported_this_pass = True
             _enrich_page_map_labels(page_map, spec, nodes, config)
             _check_page_map(page_map, required_bookmarks(spec, nodes, parts_registry))
             # Keep the correction local to parts whose measured boundary is
@@ -557,6 +579,10 @@ def build_deliveries(
                 "field_target_names": list(field_target_names),
             })
             if not exact_diff:
+                if not pdf_exported_this_pass:
+                    page_map = inspect_document(path, pdf_path, measured_names)
+                    _enrich_page_map_labels(page_map, spec, nodes, config)
+                    _check_page_map(page_map, required_bookmarks(spec, nodes, parts_registry))
                 break
             guess = exact
         else:

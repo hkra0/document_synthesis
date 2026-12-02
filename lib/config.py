@@ -261,6 +261,8 @@ def _get_parts_registry(raw: Dict[str, Any]):
                     section_type=pdata.get("section_type", "oddPage" if pdata.get("section_ref") in ("odd_page", "oddPage") else "nextPage"),
                     page_sequence=pdata.get("page_sequence"),
                     include_in_toc=pdata.get("include_in_toc", True),
+                    template=pdata.get("template"),
+                    source_file=pdata.get("source_file"),
                 )
         if reg:
             return reg
@@ -389,8 +391,10 @@ def _normalize_documents(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
             toc = document.get("toc", {})
             if not isinstance(toc, dict):
                 raise ConfigError(f"output.{field}.toc 必须是对象。")
-            if any(key not in {"reference", "links"} and not _is_comment_key(key) for key in toc):
+            if any(key not in {"reference", "links", "super_title"} and not _is_comment_key(key) for key in toc):
                 raise ConfigError(f"output.{field}.toc 包含不支持的字段。")
+            if "super_title" in toc and not isinstance(toc["super_title"], str):
+                raise ConfigError(f"output.{field}.toc.super_title 必须是字符串。")
             reference = toc.get("reference", doc_id if has_content else None)
             if not isinstance(reference, str) or not reference:
                 raise ConfigError(f"output.{field}.toc.reference 必须指向含正文/内容的交付文档 ID。")
@@ -402,6 +406,8 @@ def _normalize_documents(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
             if has_content and reference != doc_id:
                 raise ConfigError(f"output.{field} 含正文/内容，目录必须引用本文件 ID {doc_id}。")
             doc["toc"] = {"reference": reference, "links": links}
+            if toc.get("super_title"):
+                doc["toc"]["super_title"] = toc["super_title"]
         normalized.append(doc)
     by_id = {doc["id"]: doc for doc in normalized}
     for doc in normalized:
@@ -414,6 +420,49 @@ def _normalize_documents(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
             if target is None or not target_has_content:
                 raise ConfigError(f"文档 {doc['id']} 的 toc.reference 必须指向存在且含正文的交付文档。")
     return normalized
+
+
+def _validate_layout_block(raw: Dict[str, Any]) -> None:
+    """校验 layout.parts 与 layout.page_sequences 配置契约。"""
+    if "layout" not in raw:
+        return
+    layout_raw = raw["layout"]
+    if not isinstance(layout_raw, dict):
+        raise ConfigError("layout 必须是对象。")
+    for lk in layout_raw:
+        if lk not in ("parts", "page_sequences") and not _is_comment_key(lk):
+            raise ConfigError(f"layout 包含不支持的字段: {lk}")
+    if "parts" in layout_raw:
+        parts_map = layout_raw["parts"]
+        if not isinstance(parts_map, dict) or not parts_map:
+            raise ConfigError("layout.parts 必须是非空对象。")
+        for pid, pdef in parts_map.items():
+            if not isinstance(pdef, dict):
+                raise ConfigError(f"layout.parts.{pid} 必须是对象。")
+            if "kind" not in pdef:
+                raise ConfigError(f"layout.parts.{pid} 必须包含 kind 字段。")
+            if pdef["kind"] == "toc":
+                pdef["kind"] = "generated_toc"
+            if pdef["kind"] not in ("cover", "generated_toc", "content"):
+                raise ConfigError(f"layout.parts.{pid}.kind 只支持 cover, generated_toc 或 content，收到: {pdef['kind']}")
+            for path_key in ("template", "source_file"):
+                if path_key in pdef and not (isinstance(pdef[path_key], str) and pdef[path_key].strip()):
+                    raise ConfigError(f"layout.parts.{pid}.{path_key} 必须是非空字符串。")
+    if "page_sequences" in layout_raw:
+        seqs_map = layout_raw["page_sequences"]
+        if not isinstance(seqs_map, dict):
+            raise ConfigError("layout.page_sequences 必须是对象。")
+        valid_formats = {"decimal", "upperRoman", "lowerRoman", "upperLetter", "lowerLetter"}
+        for sid, sdef in seqs_map.items():
+            if not isinstance(sdef, dict):
+                raise ConfigError(f"layout.page_sequences.{sid} 必须是对象。")
+            fmt = sdef.get("format", "decimal")
+            if fmt not in valid_formats:
+                raise ConfigError(f"layout.page_sequences.{sid}.format 无效: {fmt}，允许值: {', '.join(sorted(valid_formats))}")
+            if "start" in sdef:
+                start = sdef["start"]
+                if not isinstance(start, int) or start < 1:
+                    raise ConfigError(f"layout.page_sequences.{sid}.start 必须是大于等于 1 的整数。")
 
 
 def _validate_config(raw: Dict[str, Any]) -> None:
@@ -446,39 +495,7 @@ def _validate_config(raw: Dict[str, Any]) -> None:
             if field in raw and (not isinstance(raw[field], list) or not all(isinstance(item, str) for item in raw[field])):
                 raise ConfigError(f"{field} 必须是字符串数组。")
 
-        if "layout" in raw:
-            layout_raw = raw["layout"]
-            for lk in layout_raw:
-                if lk not in ("parts", "page_sequences") and not _is_comment_key(lk):
-                    raise ConfigError(f"layout 包含不支持的字段: {lk}")
-            if "parts" in layout_raw:
-                parts_map = layout_raw["parts"]
-                if not isinstance(parts_map, dict) or not parts_map:
-                    raise ConfigError("layout.parts 必须是非空对象。")
-                for pid, pdef in parts_map.items():
-                    if not isinstance(pdef, dict):
-                        raise ConfigError(f"layout.parts.{pid} 必须是对象。")
-                    if "kind" not in pdef:
-                        raise ConfigError(f"layout.parts.{pid} 必须包含 kind 字段。")
-                    if pdef["kind"] == "toc":
-                        pdef["kind"] = "generated_toc"
-                    if pdef["kind"] not in ("cover", "generated_toc", "content"):
-                        raise ConfigError(f"layout.parts.{pid}.kind 只支持 cover, generated_toc 或 content，收到: {pdef['kind']}")
-            if "page_sequences" in layout_raw:
-                seqs_map = layout_raw["page_sequences"]
-                if not isinstance(seqs_map, dict):
-                    raise ConfigError("layout.page_sequences 必须是对象。")
-                valid_formats = {"decimal", "upperRoman", "lowerRoman", "upperLetter", "lowerLetter"}
-                for sid, sdef in seqs_map.items():
-                    if not isinstance(sdef, dict):
-                        raise ConfigError(f"layout.page_sequences.{sid} 必须是对象。")
-                    fmt = sdef.get("format", "decimal")
-                    if fmt not in valid_formats:
-                        raise ConfigError(f"layout.page_sequences.{sid}.format 无效: {fmt}，允许值: {', '.join(sorted(valid_formats))}")
-                    if "start" in sdef:
-                        start = sdef["start"]
-                        if not isinstance(start, int) or start < 1:
-                            raise ConfigError(f"layout.page_sequences.{sid}.start 必须是大于等于 1 的整数。")
+        _validate_layout_block(raw)
 
         # 校验 format
         format_raw = raw.get("format")
@@ -534,15 +551,16 @@ def _validate_config(raw: Dict[str, Any]) -> None:
         # v1 / v2
         allowed = {
             "schema_version", "project_name", "page_setup", "fonts", "cover", "output",
-            "source", "node_overrides", "tree_order", "ignore_nodes", "font_fallbacks",
+            "source", "node_overrides", "tree_order", "ignore_nodes", "font_fallbacks", "layout",
         }
         unknown = [key for key in raw if key not in allowed and not _is_comment_key(key)]
         if unknown:
             raise ConfigError(f"配置包含不支持的字段: {', '.join(unknown)}")
 
-        for field in ("page_setup", "fonts", "cover", "output", "source", "node_overrides"):
+        for field in ("page_setup", "fonts", "cover", "output", "source", "node_overrides", "layout"):
             if field in raw and not isinstance(raw[field], dict):
                 raise ConfigError(f"{field} 必须是对象。")
+        _validate_layout_block(raw)
         for field in ("tree_order", "ignore_nodes"):
             if field in raw and (not isinstance(raw[field], list) or not all(isinstance(item, str) for item in raw[field])):
                 raise ConfigError(f"{field} 必须是字符串数组。")
@@ -835,6 +853,14 @@ class ProjectConfig:
 
         # 3. 部件与选区配置
         self.parts = _get_parts_registry(raw)
+        manifest_base = self.manifest_path.parent if self.manifest_path else self.project_dir
+        for pid, part_obj in list(self.parts.items()):
+            for attr_name in ("template", "source_file"):
+                raw_val = getattr(part_obj, attr_name, None)
+                if isinstance(raw_val, str) and raw_val and not Path(raw_val).is_absolute():
+                    base_dir = _declared_base_dir(self.provenance, f"/layout/parts/{pid}/{attr_name}", manifest_base)
+                    resolved_path = str((base_dir / raw_val).resolve())
+                    object.__setattr__(part_obj, attr_name, resolved_path)
         self.regions = _get_source_regions(raw)
         self.page_sequences = _get_page_sequences(raw)
         self.layout = raw.get("layout", {})
