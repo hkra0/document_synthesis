@@ -128,7 +128,7 @@ def _match_candidate_targets(instruction: Dict[str, Any], target_dir: Path) -> L
     for item in sorted(target_dir.rglob("*")):
         if not item.is_file() or item.name.startswith((".", "~$")):
             continue
-        rel = str(item.relative_to(target_dir))
+        rel = item.relative_to(target_dir).as_posix()
         score = 0
         if prefix and rel.startswith(prefix):
             score += 3
@@ -200,7 +200,7 @@ def inspect_staging_directory(raw_dir: Path, target_dir: Optional[Path] = None) 
     for item in sorted(root.rglob("*")):
         if not item.is_file() or item.name.startswith((".", "~$")):
             continue
-        rel = str(item.relative_to(root))
+        rel = item.relative_to(root).as_posix()
         ext = item.suffix.lower()
         if ext == ".zip":
             try:
@@ -216,7 +216,7 @@ def inspect_staging_directory(raw_dir: Path, target_dir: Optional[Path] = None) 
         elif ext in (".xlsx", ".xls", ".csv"):
             spreadsheets.append(rel)
         elif ext in _IMAGE_EXTS:
-            parent_rel = str(item.parent.relative_to(root))
+            parent_rel = item.parent.relative_to(root).as_posix()
             image_sequences.setdefault(parent_rel, []).append(item.name)
             try:
                 with Image.open(str(item)) as im:
@@ -300,7 +300,7 @@ def apply_intake_plan(
                 "op": "replace_and_archive_old",
                 "instruction_file": inst["path"],
                 "replaced": old_rel,
-                "new_file": str(new_dest.relative_to(tgt)),
+                "new_file": new_dest.relative_to(tgt).as_posix(),
                 "archived_old": str(backup_path),
             })
 
