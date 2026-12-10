@@ -26,7 +26,7 @@ _CN_UNITS = {"十": 10, "百": 100}
 
 _RE_ZH_DUNHAO = re.compile(r"^([一二三四五六七八九十百零〇]+)、\s*(.*)$")
 _RE_ZH_PAREN = re.compile(r"^[（(]([一二三四五六七八九十百零〇]+)[）)]\s*(.*)$")
-_RE_DIGIT_DOT = re.compile(r"^(\d{1,2})(?:\.(?!\d)|[、．])\s*(.*)$")
+_RE_DIGIT_DOT = re.compile(r"^(?!19\d{2}\.|20\d{2}\.)(\d{1,2})(?:\.(?!(?:\d{1,2}(?:\D|$))|\d{3}\D)|[、．])\s*(.*)$")
 _RE_DIGIT_PAREN = re.compile(r"^[（(](\d{1,2})[）)]\s*(.*)$")
 _RE_CAPTION_TABLE = re.compile(r"^(?:附?表)\s*[0-9一二三四五六七八九十]+(?:[-—.][0-9]+)?(?:\s|$|[：:])")
 _RE_CAPTION_FIGURE = re.compile(r"^图\s*[0-9一二三四五六七八九十]+(?:[-—.][0-9]+)?(?:\s|$|[：:])")
@@ -162,8 +162,27 @@ def _match_heading_numbering(text: str) -> Optional[Tuple[str, int, str]]:
 def analyze_docx_file(docx_path: Path) -> List[DiagnosticFinding]:
     """对单个 DOCX 源文档执行只读检测，返回结构化问题清单。"""
     path = Path(docx_path)
-    doc = Document(str(path))
     file_label = str(path)
+    try:
+        if path.stat().st_size == 0:
+            return [DiagnosticFinding(
+                file=file_label,
+                location="package",
+                category="empty_docx_file",
+                severity="warning",
+                detail=f"DOCX 文件为空（0 字节占位文件）: {path.name}",
+                suggestion="请补齐有效文档内容，或在 manifest 的 ignore_nodes 中排除该占位文件。",
+            )]
+        doc = Document(str(path))
+    except Exception as exc:
+        return [DiagnosticFinding(
+            file=file_label,
+            location="package",
+            category="corrupt_docx_file",
+            severity="warning",
+            detail=f"无法作为有效 DOCX 包读取 {path.name}: {exc}",
+            suggestion="请用 Word 重新打开并另存该文件，或在 ignore_nodes 中排除后重试。",
+        )]
     findings: List[DiagnosticFinding] = []
     body = doc.element.body
     children = [el for el in body if el.tag != qn("w:sectPr")]
@@ -422,10 +441,16 @@ def _collect_project_docx_files(source_dir: Path, config: Any, nodes: Optional[S
     base = Path(source_dir).resolve()
     if base.is_file() and base.suffix.lower() == ".docx":
         _add(base)
-    elif base.is_dir() and nodes:
-        for node in nodes:
-            if node.get("type") in ("docx", "docx_outline") and node.get("file"):
-                _add(base / str(node["file"]))
+    elif base.is_dir():
+        if nodes:
+            for node in nodes:
+                if node.get("type") in ("docx", "docx_outline") and node.get("file"):
+                    _add(base / str(node["file"]))
+        else:
+            for cand in sorted(base.rglob("*.docx")):
+                if cand.name.startswith(("~$", ".")):
+                    continue
+                _add(cand)
     return paths
 
 

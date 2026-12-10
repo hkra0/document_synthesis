@@ -152,28 +152,37 @@ class PackageImporter:
         ) + 1
 
     def _collect_style_ids(self) -> None:
-        """预先收集所有源样式 ID 映射与默认样式"""
+        """预先收集所有源样式 ID 映射与默认样式（同时避免 styleId 与 (type, name) 冲突）"""
         used_styles = {
-            s.get(qn("w:styleId")) for s in self.target.part.styles.element
+            s.get(qn("w:styleId"))
+            for s in self.target.part.styles.element.findall(qn("w:style"))
+            if s.get(qn("w:styleId"))
         }
+        used_type_names = set()
+        for s in self.target.part.styles.element.findall(qn("w:style")):
+            stype = s.get(qn("w:type"), "paragraph")
+            name_el = s.find(qn("w:name"))
+            if name_el is not None and name_el.get(qn("w:val")):
+                used_type_names.add((stype, name_el.get(qn("w:val")).strip().lower()))
 
         for style in self.source.part.styles.element.findall(qn("w:style")):
             sid = style.get(qn("w:styleId"))
             if not sid:
                 continue
-            if sid not in used_styles:
+            stype = style.get(qn("w:type"), "paragraph")
+            if sid not in used_styles and (stype, sid.strip().lower()) not in used_type_names:
                 name = sid
             else:
                 index = len(self.style_ids)
                 name = f"{self.style_prefix}{index}"
-                while name in used_styles:
+                while name in used_styles or (stype, name.lower()) in used_type_names:
                     index += 1
                     name = f"{self.style_prefix}{index}"
             used_styles.add(name)
+            used_type_names.add((stype, name.lower()))
             self.style_ids[sid] = name
 
             if style.get(qn("w:default")) in {"1", "true"}:
-                stype = style.get(qn("w:type"))
                 if stype:
                     self.default_styles[stype] = sid
 
@@ -282,7 +291,36 @@ class PackageImporter:
                         ref.set(qn("w:val"), self.abstract_map[val])
 
                 self._rewrite_element_styles(cloned)
-                target_numbering.append(cloned)
+                # ECMA-376 CT_Numbering 严格顺序: numPicBullet* -> abstractNum* -> num* -> numIdMacAtCleanup?
+                if tag == "abstractNum":
+                    anchor = target_numbering.find(qn("w:num"))
+                    if anchor is None:
+                        anchor = target_numbering.find(qn("w:numIdMacAtCleanup"))
+                    if anchor is not None:
+                        anchor.addprevious(cloned)
+                    else:
+                        target_numbering.append(cloned)
+                else:
+                    anchor = target_numbering.find(qn("w:numIdMacAtCleanup"))
+                    if anchor is not None:
+                        anchor.addprevious(cloned)
+                    else:
+                        target_numbering.append(cloned)
+
+        # 兜底校验顺序，即使源 numbering.xml 原本失序也确保输出合法
+        numbering_order = {
+            qn("w:numPicBullet"): 0,
+            qn("w:abstractNum"): 1,
+            qn("w:num"): 2,
+            qn("w:numIdMacAtCleanup"): 3,
+        }
+        children = list(target_numbering)
+        sorted_children = sorted(children, key=lambda c: numbering_order.get(c.tag, 99))
+        if children != sorted_children:
+            for child in children:
+                target_numbering.remove(child)
+            for child in sorted_children:
+                target_numbering.append(child)
 
     def _rewrite_element_styles(self, element: Any) -> None:
         """重写元素中引用的 styleId 和 numId"""
@@ -326,11 +364,17 @@ class PackageImporter:
             return self.parts[source_part]
 
         index = len(self.used_partnames)
-        suffix = Path(str(source_part.partname)).suffix
-        name = f"/word/{self.part_prefix}{index}{suffix}"
+        src_path = Path(str(source_part.partname))
+        suffix = src_path.suffix
+        parent_dir = str(src_path.parent).rstrip("/")
+        if parent_dir in ("/word/charts", "/word/embeddings", "/word/diagrams"):
+            base_dir = parent_dir
+        else:
+            base_dir = "/word"
+        name = f"{base_dir}/{self.part_prefix}{index}{suffix}"
         while name in self.used_partnames:
             index += 1
-            name = f"/word/{self.part_prefix}{index}{suffix}"
+            name = f"{base_dir}/{self.part_prefix}{index}{suffix}"
         self.used_partnames.add(name)
 
         cloned = type(source_part).load(
@@ -504,8 +548,18 @@ class PackageImporter:
             self.next_doc_pr_id += 1
 
         # 3. 关系与媒体资源重映射
+        r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        rel_attrs = (
+            qn("r:id"),
+            qn("r:embed"),
+            qn("r:link"),
+            f"{{{r_ns}}}dm",
+            f"{{{r_ns}}}lo",
+            f"{{{r_ns}}}qs",
+            f"{{{r_ns}}}cs",
+        )
         for item in cloned.iter():
-            for attr in (qn("r:id"), qn("r:embed"), qn("r:link")):
+            for attr in rel_attrs:
                 old_rid = item.get(attr)
                 if not old_rid:
                     continue
@@ -598,10 +652,13 @@ def validate_relationship_closure(document: Document) -> None:
     package = document.part.package
     parts = list(package.iter_parts())
     part_set = set(parts)
+    c_ns = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+    r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     attr_expectations = {
         (qn("a:blip"), qn("r:embed")): "image",
         (qn("a:blip"), qn("r:link")): "image",
         (qn("w:hyperlink"), qn("r:id")): "hyperlink",
+        (f"{{{c_ns}}}chart", qn("r:id")): "chart",
     }
 
     for part in parts:
@@ -614,7 +671,24 @@ def validate_relationship_closure(document: Document) -> None:
             continue
 
         for element in root.iter():
-            for attr in (qn("r:id"), qn("r:embed"), qn("r:link")):
+            if (
+                element.tag == f"{{{c_ns}}}chart"
+                and element.getparent() is not None
+                and element.getparent().tag == qn("a:graphicData")
+                and not element.get(qn("r:id"))
+            ):
+                raise RelationshipClosureError(
+                    f"部件 {part.partname} 包含缺少 r:id 的损坏图表元素 <c:chart/>"
+                )
+            for attr in (
+                qn("r:id"),
+                qn("r:embed"),
+                qn("r:link"),
+                f"{{{r_ns}}}dm",
+                f"{{{r_ns}}}lo",
+                f"{{{r_ns}}}qs",
+                f"{{{r_ns}}}cs",
+            ):
                 rid = element.get(attr)
                 if not rid:
                     continue

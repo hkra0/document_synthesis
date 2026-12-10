@@ -68,8 +68,27 @@ def _word_access_directory() -> Path:
         directory = Path("/private/tmp/document-synthesis-word-access")
     else:
         directory = Path(tempfile.gettempdir()) / "document-synthesis-word-access"
-    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except PermissionError as exc:
+        raise OfficeBackendError(
+            f"无法创建或访问 Word 自动化工作目录 ({directory}): {exc}。"
+            "macOS 受保护容器目录（如 ~/Library/Group Containers/）拒绝外部写入；"
+            "请勿将 DOCUMENT_SYNTHESIS_WORD_ACCESS_DIR 指向受保护目录，建议使用默认临时目录或普通用户目录。"
+        ) from exc
     return directory.resolve()
+
+
+def _preflight_word_input(docx_path: Path) -> None:
+    """在交给 Microsoft Word 打开前执行 OOXML 预检，避免坏包触发模态错误弹窗。"""
+    from lib.ooxml_validator import OoxmlValidationError, assert_valid_docx_ooxml
+
+    try:
+        assert_valid_docx_ooxml(docx_path, strict_order=False)
+    except OoxmlValidationError as exc:
+        raise OfficeBackendError(
+            f"已拦截损坏的 DOCX，未送入 Microsoft Word（防止弹窗卡死）: {exc}"
+        ) from exc
 
 
 def _inspection_script(
@@ -195,19 +214,32 @@ class MacAppleScriptBackend:
         return BackendStatus(True, "Microsoft Word 精确分页可用。", "exact")
 
     def probe(self) -> BackendStatus:
-        """真实验证当前调用方能否控制 Word；不读取或修改任何文档。"""
+        """真实验证当前调用方能否无阻塞控制 Word（同时检测是否卡在模态错误弹窗）。"""
         stat = self.static_status()
         if not stat.available:
             return stat
+        probe_script = (
+            'tell application "Microsoft Word"\n'
+            '    set appName to get name\n'
+            '    set docCount to count of documents\n'
+            '    return appName & tab & (docCount as text)\n'
+            'end tell'
+        )
         try:
             result = self._execute_subprocess(
-                ["osascript", "-e", 'tell application "Microsoft Word" to get name'],
+                ["osascript", "-e", probe_script],
                 timeout=15,
             )
         except subprocess.TimeoutExpired:
-            return BackendStatus(False, "等待 Microsoft Word Automation 响应超时。请确认 Word 没有被模态对话框阻塞。", "unsupported")
+            return BackendStatus(
+                False,
+                "等待 Microsoft Word Automation 响应超时。Word 可能正被模态错误或授权弹窗阻塞，请切到 Word 关闭弹窗后重试。",
+                "unsupported",
+            )
         if result.returncode == 0:
-            return BackendStatus(True, f"Automation 探针成功: {(result.stdout or 'Microsoft Word').strip()}。", "exact")
+            raw_out = (result.stdout or "Microsoft Word").strip()
+            app_label = raw_out.split("\t")[0] or "Microsoft Word"
+            return BackendStatus(True, f"Automation 探针成功: {app_label}。", "exact")
         detail = (result.stderr or result.stdout).strip()
         return BackendStatus(False, _automation_failure_message(detail), "unsupported")
 
@@ -254,6 +286,7 @@ class MacAppleScriptBackend:
 
         docx_abs = docx.resolve()
         pdf_abs = pdf.resolve()
+        _preflight_word_input(docx_abs)
 
         if pdf_abs.exists():
             try:
@@ -338,6 +371,7 @@ class MacAppleScriptBackend:
         if not stat.available:
             raise OfficeBackendError(stat.reason)
 
+        _preflight_word_input(docx.resolve())
         access_dir = _word_access_directory()
         access_token = uuid.uuid4().hex
         working_docx = access_dir / f"measure-{access_token}.docx"
@@ -373,6 +407,7 @@ class MacAppleScriptBackend:
         if not stat.available:
             raise OfficeBackendError(stat.reason)
 
+        _preflight_word_input(docx.resolve())
         access_dir = _word_access_directory()
         access_token = uuid.uuid4().hex
         working_docx = access_dir / f"pagination-{access_token}.docx"

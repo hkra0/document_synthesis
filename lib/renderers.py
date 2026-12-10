@@ -19,14 +19,23 @@ from docx.oxml.ns import nsdecls, qn
 
 from .styles import (
     DEFAULT_FONTS,
+    PPR_ORDER,
+    SECTPR_ORDER,
     apply_standard_page_setup,
     setup_footer,
     merge_styles_into_doc,
+    remap_element_style_ids,
     inline_style_properties,
+    normalize_openxml_element_order,
     add_heading_paragraph,
     set_run_fonts
 )
-from .layout import RenderContext, apply_section_spec, adapt_table_to_content_box
+from .layout import (
+    RenderContext,
+    apply_section_spec,
+    adapt_table_to_content_box,
+    apply_table_pagination_guards,
+)
 from .sanitizers import PdfPageSanitizer
 from .scanner import CN_NUMS
 
@@ -59,8 +68,91 @@ def _copy_section_stories(source_section, target_section) -> None:
             continue
 
 
+def _clone_opc_part_into_doc(source_part, src_doc: Document, dst_doc: Document):
+    """递归克隆非图片 OPC 部件（如图表 chart.xml、内嵌 Excel、SmartArt 部件）及其子关系。"""
+    from docx.opc.packuri import PackURI
+    from docx.opc.part import Part
+
+    part_cache = getattr(dst_doc, "_synth_copied_opc_parts", None)
+    if part_cache is None:
+        part_cache = {}
+        setattr(dst_doc, "_synth_copied_opc_parts", part_cache)
+
+    cache_key = (id(src_doc.part), str(source_part.partname))
+    if cache_key in part_cache:
+        return part_cache[cache_key]
+
+    used_partnames = {str(p.partname) for p in dst_doc.part.package.iter_parts()}
+    src_path = Path(str(source_part.partname))
+    suffix = src_path.suffix
+    parent_dir = str(src_path.parent).rstrip("/")
+    if parent_dir in ("/word/charts", "/word/embeddings", "/word/diagrams"):
+        base_dir = parent_dir
+        prefix = "synthChart" if parent_dir.endswith("charts") else (
+            "synthEmbed" if parent_dir.endswith("embeddings") else "synthDiagram"
+        )
+    else:
+        base_dir = "/word"
+        prefix = "synthPart"
+
+    index = len(used_partnames) + 1
+    new_name = f"{base_dir}/{prefix}{index}{suffix}"
+    while new_name in used_partnames:
+        index += 1
+        new_name = f"{base_dir}/{prefix}{index}{suffix}"
+
+    try:
+        cloned_part = type(source_part).load(
+            PackURI(new_name),
+            source_part.content_type,
+            source_part.blob,
+            dst_doc.part.package,
+        )
+    except Exception:
+        cloned_part = Part(
+            PackURI(new_name),
+            source_part.content_type,
+            source_part.blob,
+            dst_doc.part.package,
+        )
+    # 尽早写入缓存，防止部件间循环引用死循环
+    part_cache[cache_key] = cloned_part
+
+    for rel in source_part.rels.values():
+        target = rel.target_ref if rel.is_external else _clone_opc_part_into_doc(rel.target_part, src_doc, dst_doc)
+        cloned_part.rels.add_relationship(
+            rel.reltype,
+            target,
+            rel.rId,
+            rel.is_external,
+        )
+    return cloned_part
+
+
+def _prune_broken_chart_containers(cloned) -> None:
+    """移除源文档本身已缺失 r:id 的损坏图表容器，避免产出 Word 拒绝打开的空 <c:chart/>。"""
+    c_chart_tag = "{http://schemas.openxmlformats.org/drawingml/2006/chart}chart"
+    r_id_attr = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    mc_alt_tag = "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent"
+    w_drawing_tag = qn("w:drawing")
+    for chart in list(cloned.iter(c_chart_tag)):
+        if chart.get(r_id_attr):
+            continue
+        target = chart
+        anc = chart.getparent()
+        while anc is not None and anc is not cloned:
+            if anc.tag in (w_drawing_tag, mc_alt_tag):
+                target = anc
+                if anc.tag == mc_alt_tag:
+                    break
+            anc = anc.getparent()
+        parent = target.getparent()
+        if parent is not None:
+            parent.remove(target)
+
+
 def copy_element_with_rels(elem, src_doc: Document, dst_doc: Document):
-    """深拷贝 XML 节点，并将 OLE 对象和浮动图片处理为可安全合并的静态内容。"""
+    """深拷贝 XML 节点，处理 OLE/绝对定位图形，并完整重映射图片、图表、超链接与内嵌部件关系。"""
     cloned = copy.deepcopy(elem)
     ns = {
         'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main',
@@ -120,34 +212,56 @@ def copy_element_with_rels(elem, src_doc: Document, dst_doc: Document):
         if 'position:absolute' in style:
             cleaned_style = ';'.join([s for s in style.split(';') if not any(s.strip().startswith(k) for k in ['position', 'margin-left', 'margin-top', 'z-index', 'left', 'top'])])
             sh.set('style', cleaned_style)
-            
-    # 4. 重新映射所有图片资源 ID，清理悬空无效关系
-    r_embeds = cloned.findall('.//*[@r:embed]', ns)
-    for el in r_embeds:
-        old_rid = el.get(f'{{{ns["r"]}}}embed')
-        if old_rid in src_doc.part.rels:
-            rel = src_doc.part.rels[old_rid]
-            if "image" in rel.reltype:
+
+    # 4. 完整重映射图片、原生图表、外部超链接及 SmartArt 部件关系（跳过页眉/页脚/批注/脚注引用）
+    skip_local_names = {
+        "headerReference",
+        "footerReference",
+        "footnoteReference",
+        "endnoteReference",
+        "commentReference",
+    }
+    rel_attrs = (
+        f'{{{ns["r"]}}}embed',
+        f'{{{ns["r"]}}}id',
+        f'{{{ns["r"]}}}link',
+        f'{{{ns["r"]}}}dm',
+        f'{{{ns["r"]}}}lo',
+        f'{{{ns["r"]}}}qs',
+        f'{{{ns["r"]}}}cs',
+    )
+    rid_cache = getattr(dst_doc, "_synth_copied_rids", None)
+    if rid_cache is None:
+        rid_cache = {}
+        setattr(dst_doc, "_synth_copied_rids", rid_cache)
+
+    for el in cloned.iter():
+        local_name = el.tag.split("}")[-1] if isinstance(el.tag, str) else ""
+        if local_name in skip_local_names:
+            continue
+        for attr in rel_attrs:
+            old_rid = el.get(attr)
+            if not old_rid:
+                continue
+            rel = src_doc.part.rels.get(old_rid)
+            if rel is None:
+                el.attrib.pop(attr, None)
+                continue
+            cache_key = (id(src_doc.part), old_rid)
+            if cache_key in rid_cache:
+                el.set(attr, rid_cache[cache_key])
+                continue
+            if rel.is_external:
+                new_rid = dst_doc.part.relate_to(rel.target_ref, rel.reltype, is_external=True)
+            elif "image" in rel.reltype:
                 new_rid, _ = dst_doc.part.get_or_add_image(io.BytesIO(rel.target_part.blob))
-                el.set(f'{{{ns["r"]}}}embed', new_rid)
             else:
-                el.attrib.pop(f'{{{ns["r"]}}}embed', None)
-        else:
-            el.attrib.pop(f'{{{ns["r"]}}}embed', None)
-                
-    r_links = cloned.findall('.//*[@r:id]', ns)
-    for el in r_links:
-        old_rid = el.get(f'{{{ns["r"]}}}id')
-        if old_rid in src_doc.part.rels:
-            rel = src_doc.part.rels[old_rid]
-            if "image" in rel.reltype:
-                new_rid, _ = dst_doc.part.get_or_add_image(io.BytesIO(rel.target_part.blob))
-                el.set(f'{{{ns["r"]}}}id', new_rid)
-            else:
-                el.attrib.pop(f'{{{ns["r"]}}}id', None)
-        else:
-            el.attrib.pop(f'{{{ns["r"]}}}id', None)
-                
+                cloned_part = _clone_opc_part_into_doc(rel.target_part, src_doc, dst_doc)
+                new_rid = dst_doc.part.relate_to(cloned_part, rel.reltype, is_external=False)
+            rid_cache[cache_key] = new_rid
+            el.set(attr, new_rid)
+
+    _prune_broken_chart_containers(cloned)
     return cloned
 
 
@@ -1000,6 +1114,250 @@ def _add_embedded_heading_bookmark(paragraph, node: Dict[str, Any]) -> None:
     paragraph.append(end)
 
 
+def strip_leading_mini_toc(body_elems: List[Any]) -> List[Any]:
+    """剥离合并多份子 DOCX 时常见的文档前置旧分项目录/旧封面（第 0 节或前置手工目录段）。"""
+    if not body_elems:
+        return body_elems
+
+    # 情形 1：文档含前置分节符（第 0 节），且第 0 节含“目录”字样或 TOC 域
+    first_sect_idx = None
+    for idx, el in enumerate(body_elems):
+        if el.tag == qn("w:p"):
+            ppr = el.find(qn("w:pPr"))
+            if ppr is not None and ppr.find(qn("w:sectPr")) is not None:
+                first_sect_idx = idx
+                break
+    if first_sect_idx is not None and first_sect_idx < len(body_elems) - 1:
+        sec0 = body_elems[: first_sect_idx + 1]
+        sec0_text = "".join("".join(el.itertext()) for el in sec0)
+        sec0_clean = re.sub(r"\s+", "", sec0_text)
+        has_toc_field = any(
+            "TOC" in (instr.text or "").upper()
+            for el in sec0
+            for instr in el.iter(qn("w:instrText"))
+        )
+        if has_toc_field or "目录" in sec0_clean or "目次" in sec0_clean:
+            return body_elems[first_sect_idx + 1 :]
+
+    # 情形 2：无分节符但文档开头即为手工“目录”标题 + 若干 toc 样式/带页码点线段落
+    start_idx = 0
+    while start_idx < len(body_elems):
+        el = body_elems[start_idx]
+        if el.tag == qn("w:p"):
+            txt = "".join(t.text or "" for t in el.iter(qn("w:t"))).strip()
+            has_media = el.find(f".//{qn('w:drawing')}") is not None or el.find(f".//{qn('w:pict')}") is not None
+            if not txt and not has_media:
+                start_idx += 1
+                continue
+        break
+
+    if start_idx < len(body_elems) and body_elems[start_idx].tag == qn("w:p"):
+        first_txt = re.sub(r"\s+", "", "".join(t.text or "" for t in body_elems[start_idx].iter(qn("w:t"))))
+        if first_txt in ("目录", "目次"):
+            cur = start_idx + 1
+            while cur < len(body_elems):
+                el = body_elems[cur]
+                if el.tag != qn("w:p"):
+                    break
+                txt_parts = []
+                for sub in el.iter():
+                    if sub.tag == qn("w:t"):
+                        txt_parts.append(sub.text or "")
+                    elif sub.tag == qn("w:tab"):
+                        txt_parts.append("\t")
+                txt = "".join(txt_parts).strip()
+                has_media = el.find(f".//{qn('w:drawing')}") is not None or el.find(f".//{qn('w:pict')}") is not None
+                if has_media:
+                    break
+                ppr = el.find(qn("w:pPr"))
+                pstyle = ppr.find(qn("w:pStyle")) if ppr is not None else None
+                sid = (pstyle.get(qn("w:val")) or "").lower() if pstyle is not None else ""
+                is_toc_line = (
+                    not txt
+                    or sid.startswith("toc")
+                    or bool(re.search(r"[\.\u2026·\t]\s*\d+\s*$", txt))
+                )
+                if is_toc_line:
+                    cur += 1
+                else:
+                    break
+            if cur > start_idx + 1:
+                return body_elems[cur:]
+
+    return body_elems
+
+
+def split_mixed_drawing_text_paragraph(p_elem) -> List[Any]:
+    """将同时混排图像与实质文字的段落拆分为独立的图像段与文字段，避免图片与下一条标题粘连。"""
+    drawings = p_elem.findall(f".//{qn('w:drawing')}") + p_elem.findall(f".//{qn('w:pict')}")
+    txt = "".join(t.text or "" for t in p_elem.iter(qn("w:t"))).strip()
+    if not drawings or not txt:
+        return [p_elem]
+
+    ppr = p_elem.find(qn("w:pPr"))
+    result: List[Any] = []
+    cur_p = None
+    cur_kind = None  # "graphic" | "text"
+
+    def _new_p():
+        new_p = OxmlElement("w:p")
+        if ppr is not None:
+            new_p.append(copy.deepcopy(ppr))
+        return new_p
+
+    for child in p_elem:
+        if child.tag == qn("w:pPr"):
+            continue
+        has_g = (
+            child.tag in (qn("w:drawing"), qn("w:pict"))
+            or child.find(f".//{qn('w:drawing')}") is not None
+            or child.find(f".//{qn('w:pict')}") is not None
+        )
+        c_txt = "".join(t.text or "" for t in child.iter(qn("w:t"))).strip()
+        if has_g and c_txt:
+            # 同一 run 内混有图与文字：先出图再出字
+            g_clone = copy.deepcopy(child)
+            for t in list(g_clone.findall(qn("w:t"))):
+                g_clone.remove(t)
+            t_clone = copy.deepcopy(child)
+            for g in list(t_clone.findall(qn("w:drawing"))) + list(t_clone.findall(qn("w:pict"))):
+                t_clone.remove(g)
+            p_g = _new_p()
+            p_g.append(g_clone)
+            result.append(p_g)
+            p_t = _new_p()
+            p_t.append(t_clone)
+            result.append(p_t)
+            cur_p = None
+            cur_kind = None
+            continue
+        kind = "graphic" if has_g else ("text" if c_txt else cur_kind or "text")
+        if cur_p is None or kind != cur_kind:
+            cur_p = _new_p()
+            result.append(cur_p)
+            cur_kind = kind
+        cur_p.append(copy.deepcopy(child))
+
+    # 过滤拆后仅余空白的碎片段落
+    cleaned = []
+    for p in result:
+        p_txt = "".join(t.text or "" for t in p.iter(qn("w:t"))).strip()
+        p_has_g = p.find(f".//{qn('w:drawing')}") is not None or p.find(f".//{qn('w:pict')}") is not None
+        if p_txt or p_has_g:
+            cleaned.append(p)
+    return cleaned or [p_elem]
+
+
+def _should_rotate_landscape_ccw(w_px: int, h_px: int, landscape_rotation: str) -> bool:
+    if landscape_rotation != "ccw90":
+        return False
+    ratio = w_px / max(1, h_px)
+    return 1.15 < ratio <= 3.6 and h_px >= 200
+
+
+def normalize_embedded_docx_images(
+    doc_src: Document,
+    *,
+    landscape_rotation: str = "none",
+    convert_anchors_to_inline: bool = False,
+) -> int:
+    """原位规范化源 DOCX 内的嵌入图片：
+    1. 烘焙 EXIF Orientation 与 Word <a:xfrm rot="..."/> 旋转至像素（防止侧躺/倒置扫描件）；
+    2. 当 landscape_rotation='ccw90' 时，将横向证书/课表逆时针旋转 90° 竖排满幅；
+    3. 当 convert_anchors_to_inline=True 时，将浮动 <wp:anchor> 转为内联居中 <wp:inline>。
+    返回被转换处理的绘图数量。
+    """
+    a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    changed = 0
+    for drawing in list(doc_src.element.body.iter(qn("w:drawing"))):
+        # 1. 可选：将浮动 wp:anchor 转为内联 wp:inline
+        if convert_anchors_to_inline:
+            anchor = drawing.find(f"{{{wp_ns}}}anchor")
+            if anchor is not None:
+                inline = OxmlElement("wp:inline")
+                for attr in ("distT", "distB", "distL", "distR"):
+                    inline.set(attr, anchor.get(attr, "0"))
+                for child_name in ("extent", "effectExtent", "docPr", "cNvGraphicFramePr", "graphic"):
+                    child = anchor.find(f"{{{wp_ns}}}{child_name}")
+                    if child is None and child_name == "graphic":
+                        child = anchor.find(f"{{{a_ns}}}graphic")
+                    if child is not None:
+                        inline.append(copy.deepcopy(child))
+                drawing.remove(anchor)
+                drawing.append(inline)
+                changed += 1
+
+        # 2. 烘焙 EXIF + Word xfrm/@rot 及可选横向 90° CCW 旋转
+        blip = drawing.find(f".//{{{a_ns}}}blip")
+        if blip is None:
+            continue
+        rid = blip.get(f"{{{r_ns}}}embed")
+        if not rid or rid not in doc_src.part.rels:
+            continue
+        rel = doc_src.part.rels[rid]
+        if rel.is_external or "image" not in rel.reltype:
+            continue
+
+        xfrm = drawing.find(f".//{{{a_ns}}}xfrm")
+        rot_raw = xfrm.get("rot") if xfrm is not None else None
+        word_rot_deg = round(int(rot_raw) / 60000) % 360 if rot_raw and rot_raw.lstrip("-").isdigit() else 0
+
+        try:
+            with Image.open(io.BytesIO(rel.target_part.blob)) as im:
+                try:
+                    exif_ori = int(im.getexif().get(274, 1) or 1)
+                except Exception:
+                    exif_ori = 1
+                needs_exif = exif_ori in (2, 3, 4, 5, 6, 7, 8)
+                im_vis = ImageOps.exif_transpose(im) if needs_exif else im.copy()
+                if word_rot_deg != 0:
+                    im_vis = im_vis.rotate(-word_rot_deg, expand=True)
+                vw, vh = im_vis.size
+                do_ccw = _should_rotate_landscape_ccw(vw, vh, landscape_rotation)
+                if not needs_exif and word_rot_deg == 0 and not do_ccw:
+                    continue
+                im_final = im_vis.rotate(90, expand=True) if do_ccw else im_vis
+                fw, fh = im_final.size
+                buf = io.BytesIO()
+                if im_final.mode in ("RGBA", "LA", "P"):
+                    im_final.save(buf, format="PNG", optimize=False)
+                else:
+                    out_im = im_final if im_final.mode in ("RGB", "L") else im_final.convert("RGB")
+                    out_im.save(buf, format="JPEG", quality=90, subsampling=0, optimize=True)
+                new_blob = buf.getvalue()
+        except Exception:
+            continue
+
+        new_rid, _ = doc_src.part.get_or_add_image(io.BytesIO(new_blob))
+        blip.set(f"{{{r_ns}}}embed", new_rid)
+        if xfrm is not None and "rot" in xfrm.attrib:
+            xfrm.attrib.pop("rot", None)
+
+        # 按最终像素纵横比更新显示尺寸，防止旋转后拉扁/拉伸
+        ext = drawing.find(f".//{{{wp_ns}}}extent")
+        if ext is not None:
+            cx = int(ext.get("cx", "0") or 0)
+            cy = int(ext.get("cy", "0") or 0)
+            if cx > 0 and cy > 0:
+                if (word_rot_deg in (90, 270)) ^ do_ccw:
+                    cx, cy = cy, cx
+                # 按最终像素比例重算高度，避免变形
+                aspect = fw / max(1, fh)
+                new_cx = cx
+                new_cy = max(1, int(round(new_cx / aspect)))
+                ext.set("cx", str(new_cx))
+                ext.set("cy", str(new_cy))
+                a_ext = xfrm.find(f"{{{a_ns}}}ext") if xfrm is not None else None
+                if a_ext is not None:
+                    a_ext.set("cx", str(new_cx))
+                    a_ext.set("cy", str(new_cy))
+        changed += 1
+    return changed
+
+
 def render_docx_file(
     doc: Document,
     docx_path: Path,
@@ -1008,9 +1366,21 @@ def render_docx_file(
     embedded_outline: List[Dict[str, Any]] = None,
     render_context: Optional[RenderContext] = None,
     suppress_first_page_break: bool = False,
+    *,
+    strip_leading_toc: bool = False,
+    split_mixed_img_text: bool = False,
+    landscape_rotation: str = "none",
+    convert_anchors_to_inline: bool = False,
 ):
-    """Word 文件保真渲染，支持全动态横竖版分节自适应、内部目录高保真还原与格式微调"""
+    """Word 文件保真渲染，支持全动态横竖版分节自适应、内部目录高保真还原、跨页表格防护与可选源清理"""
     doc_src = Document(str(docx_path))
+    preserve_source_early = _context_is_preserve(render_context)
+    if not preserve_source_early and (landscape_rotation != "none" or convert_anchors_to_inline):
+        normalize_embedded_docx_images(
+            doc_src,
+            landscape_rotation=landscape_rotation,
+            convert_anchors_to_inline=convert_anchors_to_inline,
+        )
     derived_outline = []
     source_assignments = []
     if embedded_outline is None:
@@ -1080,7 +1450,7 @@ def render_docx_file(
             render_context.resolved_format,
             policy=render_context.formatting_policy,
         )
-    merge_styles_into_doc(doc_src, doc)
+    style_id_remap = merge_styles_into_doc(doc_src, doc)
     source_sections = list(doc_src.sections)
     preserve_source = _context_is_preserve(render_context)
     preserve_geometry = _context_preserves_geometry(render_context)
@@ -1099,13 +1469,15 @@ def render_docx_file(
 
     # 1. 元素分节切片 (依据段落 sectPr 与 body sectPr 自动识别横版/竖版)
     body = doc_src._body._element
+    body_children = [el for el in body if el.tag.split('}')[-1] in ('p', 'tbl', 'sdt')]
+    if strip_leading_toc and not preserve_source:
+        body_children = strip_leading_mini_toc(body_children)
+
     raw_chunks = []
     current_chunk = []
 
-    for elem in body:
+    for elem in body_children:
         tag = elem.tag.split('}')[-1]
-        if tag not in ('p', 'tbl', 'sdt'):
-            continue
         current_chunk.append(elem)
         if tag == 'p':
             pPr = elem.find(qn('w:pPr'))
@@ -1134,18 +1506,22 @@ def render_docx_file(
         else:
             chunks.append([orient, list(ch_elems)])
 
-    # 2. 逐切片渲染
-    # 旧项目的文件名特判已移除；保留统一渲染路径。
-    is_wen_doc = False
-    is_huaxiang_doc = False
-    is_keti_doc = False
-    is_xize_doc = False
-    is_growth_doc = False
-    in_wen_expected = False
-    in_huaxiang_appendix = False
-    is_pyfa_doc = False
-    in_pyfa_toc = False
-    first_pyfa_body = False
+    # 2. 逐切片渲染（全局重编号 wp:docPr/@id 防止跨文件 ID 碰撞）
+    next_doc_pr_id = max(
+        (
+            int(dp.get("id"))
+            for dp in doc.element.body.iter(qn("wp:docPr"))
+            if (dp.get("id") or "").isdigit()
+        ),
+        default=0,
+    ) + 1
+
+    def _renumber_doc_pr_ids(el) -> None:
+        nonlocal next_doc_pr_id
+        for dp in el.iter(qn("wp:docPr")):
+            dp.set("id", str(next_doc_pr_id))
+            next_doc_pr_id += 1
+
     first_content_element = True
     for chunk_index, (orient, chunk_elems) in enumerate(chunks):
         last_landscape = (
@@ -1234,19 +1610,24 @@ def render_docx_file(
         for elem in chunk_elems:
             tag = elem.tag.split('}')[-1]
             if tag == 'p':
-                splits = [elem] if preserve_source else split_element_by_soft_breaks(elem)
+                base_splits = [elem] if preserve_source else split_element_by_soft_breaks(elem)
+                if split_mixed_img_text and not preserve_source:
+                    splits = []
+                    for candidate in base_splits:
+                        splits.extend(split_mixed_drawing_text_paragraph(candidate))
+                else:
+                    splits = base_splits
                 for sp in splits:
                     if not preserve_source:
                         inline_numbering_to_paragraph(sp, num_info, num_counters)
                     txt = ''.join(sp.itertext()).strip()
                     drawings = sp.findall('.//' + qn('w:drawing')) + sp.findall('.//' + qn('w:pict'))
                     brs = sp.findall('.//' + qn('w:br'))
+                    has_explicit_page_break = any(br.get(qn('w:type')) == 'page' for br in brs)
                     
-                    is_empty = (not txt and not drawings)
+                    is_empty = (not txt and not drawings and not has_explicit_page_break)
                     if is_empty and not preserve_source:
-                        # 过滤掉连续超过 2 个的冗余空段落，防止原文档中大量空行撑爆版面产生空白页
-                        if consecutive_empty_p >= 2:
-                            continue
+                        # 过滤掉连续冗余空段落，但保留含显式分页符 <w:br w:type="page"/> 的段落
                         consecutive_empty_p += 1
                         continue
                     else:
@@ -1269,56 +1650,10 @@ def render_docx_file(
                         elif n_el.tag == qn('w:tab'):
                             part_list.append('\t')
                     vis_txt = ''.join(part_list).strip()
-                    vis_clean = re.sub(r'\s+', '', vis_txt)
-
-                    # 处理内部目录项
-                    if is_pyfa_doc:
-                        if (re.match(r'^(目录|目次)+$', vis_clean) or vis_txt in ['目  录', '目录', '目 录']) and not in_pyfa_toc:
-                            in_pyfa_toc = True
-                            # 目录作为独立新页起始：在“目  录”段落上直接设置 pageBreakBefore，避免额外空段落吃掉行高
-                            p_h = parse_xml(f'<w:p {nsdecls("w")}><w:pPr><w:pageBreakBefore/><w:jc w:val="center"/><w:spacing w:line="240" w:lineRule="auto" w:before="0" w:after="100"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="黑体" w:eastAsia="黑体" w:hAnsi="黑体"/><w:b/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr><w:t>目  录</w:t></w:r></w:p>')
-                            append_element_to_body(doc, p_h)
-                            continue
-                            
-                        if in_pyfa_toc:
-                            # 过滤域定义指令和空白段落
-                            if not vis_txt or 'TOC \\o' in vis_txt or 'TOC \\O' in vis_txt or vis_txt.startswith('TOC'):
-                                continue
-                                
-                            if '\t' in vis_txt or re.search(r'[\.\·\s]+\d+\s*$', vis_txt):
-                                parts = vis_txt.split('\t')
-                                title = parts[0].strip()
-                                pg_str = parts[-1].strip() if len(parts) > 1 else ''
-                                m_pg = re.search(r'(\d+)\s*$', pg_str or title)
-                                pg_num = m_pg.group(1) if m_pg else '1'
-                                title = re.sub(r'[\t\.\·\s]*\d+\s*$', '', title).strip()
-                                
-                                # 优先从 exact_pages 动态反查真实打印页码
-                                target_pg = exact_pages.get(title) if exact_pages else None
-                                if target_pg is None and exact_pages:
-                                    t_norm = re.sub(r'[\s\.\、\，\。\（\）\(\)\|｜·\/\-\_\:\：\—\t\n\r]', '', title)
-                                    for ek, ev in exact_pages.items():
-                                        ek_norm = re.sub(r'[\s\.\、\，\。\（\）\(\)\|｜·\/\-\_\:\：\—\t\n\r]', '', ek)
-                                        if t_norm and (t_norm in ek_norm or ek_norm in t_norm):
-                                            target_pg = ev
-                                            break
-                                final_pg = str(target_pg) if target_pg is not None else pg_num
-                                
-                                lvl = 1
-                                if title.startswith(('（', '(')):
-                                    lvl = 2
-                                elif re.match(r'^\d+\.', title):
-                                    lvl = 3
-                                    
-                                p_toc = create_static_toc_paragraph(title, final_pg, level=lvl, fonts=fonts)
-                                append_element_to_body(doc, p_toc)
-                                continue
-                            else:
-                                # 遇到第一个正文段落，结束目录模式并在正文段落上开启新页
-                                in_pyfa_toc = False
-                                first_pyfa_body = True
 
                     cloned = copy_element_with_rels(sp, doc_src, doc)
+                    remap_element_style_ids(cloned, style_id_remap)
+                    _renumber_doc_pr_ids(cloned)
                     _remap_source_bookmarks(
                         cloned, source_bookmark_names, source_bookmark_ids
                     )
@@ -1341,6 +1676,7 @@ def render_docx_file(
                             first_break = OxmlElement("w:pageBreakBefore")
                             first_ppr.append(first_break)
                         first_break.set(qn("w:val"), "0")
+                        normalize_openxml_element_order(first_ppr, PPR_ORDER)
                         first_content_element = False
                     if not preserve_source:
                         inline_style_properties(cloned, doc_src)
@@ -1350,28 +1686,6 @@ def render_docx_file(
                     if matching:
                         _add_embedded_heading_bookmark(cloned, matching.pop(0))
 
-                    # 针对封面空白段落，精准控制行高确保封面元素完美单页舒展，绝不溢出到第2页
-                    if is_pyfa_doc:
-                        pPr_cur = cloned.get_or_add_pPr()
-                        if not in_pyfa_toc and not first_pyfa_body:
-                            if not txt and not drawings and not brs:
-                                sp_el = pPr_cur.find(qn('w:spacing'))
-                                if sp_el is None:
-                                    sp_el = parse_xml(f'<w:spacing {nsdecls("w")}/>')
-                                    pPr_cur.append(sp_el)
-                                sp_el.set(qn('w:line'), '380')
-                                sp_el.set(qn('w:lineRule'), 'exact')
-                                sp_el.set(qn('w:before'), '0')
-                                sp_el.set(qn('w:after'), '0')
-                            elif txt.startswith(('主要编制人员', '编制人员')) or (txt.startswith(('一、专业名称', '一、培养目标')) and last_elem_was_table):
-                                if pPr_cur.find(qn('w:pageBreakBefore')) is None:
-                                    pPr_cur.append(parse_xml(f'<w:pageBreakBefore {nsdecls("w")}/>'))
-                        elif first_pyfa_body:
-                            # 确保目录结束后的首个正文标题开启新页
-                            if pPr_cur.find(qn('w:pageBreakBefore')) is None:
-                                pPr_cur.append(parse_xml(f'<w:pageBreakBefore {nsdecls("w")}/>'))
-                            first_pyfa_body = False
-                    
                     # 清理从源文档继承的孤立 TOC 域符号（防止 Word 报文档损坏）
                     for f_char in cloned.findall('.//' + qn('w:fldChar')):
                         f_type = f_char.get(qn('w:fldCharType')) or f_char.get('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}fldCharType')
@@ -1391,41 +1705,7 @@ def render_docx_file(
                         if txt and (re.match(r'^[一二三四五六七八九十]+[、\.]', txt) or re.match(r'^（[一二三四五六七八九十]+）', txt)):
                             if pPr.find(qn('w:keepNext')) is None:
                                 pPr.append(parse_xml(f'<w:keepNext {nsdecls("w")}/>'))
-
-                        if is_wen_doc:
-                            if '六、预期成果' in txt or '六、 预期成果' in txt:
-                                in_wen_expected = True
-                            if in_wen_expected:
-                                sp_el = pPr.find(qn('w:spacing'))
-                                if sp_el is None:
-                                    sp_el = parse_xml(f'<w:spacing {nsdecls("w")}/>')
-                                    pPr.append(sp_el)
-                                sp_el.set(qn('w:before'), '0')
-                                sp_el.set(qn('w:after'), '0')
-                                sp_el.set(qn('w:line'), '260')
-                                sp_el.set(qn('w:lineRule'), 'auto')
-                        elif is_huaxiang_doc:
-                            if '附录' in txt:
-                                in_huaxiang_appendix = True
-                            if in_huaxiang_appendix:
-                                sp_el = pPr.find(qn('w:spacing'))
-                                if sp_el is None:
-                                    sp_el = parse_xml(f'<w:spacing {nsdecls("w")}/>')
-                                    pPr.append(sp_el)
-                                sp_el.set(qn('w:line'), '240')
-                                sp_el.set(qn('w:lineRule'), 'auto')
-                        elif is_keti_doc or is_xize_doc:
-                            sp_el = pPr.find(qn('w:spacing'))
-                            if sp_el is not None:
-                                sp_el.set(qn('w:line'), '530')
-                                sp_el.set(qn('w:lineRule'), 'exact')
-                        elif is_growth_doc:
-                            sp_el = pPr.find(qn('w:spacing'))
-                            if sp_el is None:
-                                sp_el = parse_xml(f'<w:spacing {nsdecls("w")}/>')
-                                pPr.append(sp_el)
-                            sp_el.set(qn('w:line'), '235')
-                            sp_el.set(qn('w:lineRule'), 'auto')
+                        normalize_openxml_element_order(pPr, PPR_ORDER)
                             
                     if not preserve_source:
                         sanitize_ole_and_external_links(cloned)
@@ -1436,6 +1716,8 @@ def render_docx_file(
             elif tag in ('tbl', 'sdt'):
                 last_elem_was_table = True
                 cloned = copy_element_with_rels(elem, doc_src, doc)
+                remap_element_style_ids(cloned, style_id_remap)
+                _renumber_doc_pr_ids(cloned)
                 _remap_source_bookmarks(
                     cloned, source_bookmark_names, source_bookmark_ids
                 )
@@ -1448,90 +1730,8 @@ def render_docx_file(
                     inline_style_properties(cloned, doc_src)
                     if render_context is not None:
                         adapt_table_to_content_box(cloned, render_context.get_content_box())
-                if tag == 'tbl' and is_pyfa_doc:
-                    t_txt = ''.join(cloned.itertext())
-                    if '版本号' in t_txt and '单位名称' in t_txt:
-                        # 精确匹配封面表头列宽：Logo 1100 dxa (完整不裁切), 校名 5100 dxa (确保单行不折行), 间隔 300 dxa, 版本号 2300 dxa (单行垂直居中)
-                        widths = ['1100', '5100', '300', '2300']
-                        tblPr = cloned.find(qn('w:tblPr'))
-                        if tblPr is not None:
-                            tblLayout = tblPr.find(qn('w:tblLayout'))
-                            if tblLayout is None:
-                                tblPr.append(parse_xml(f'<w:tblLayout {nsdecls("w")} w:type="fixed"/>'))
-                            else:
-                                tblLayout.set(qn('w:type'), 'fixed')
-                            tblW = tblPr.find(qn('w:tblW'))
-                            if tblW is not None:
-                                tblW.set(qn('w:w'), '8800')
-                                tblW.set(qn('w:type'), 'dxa')
-                        tblGrid = cloned.find(qn('w:tblGrid'))
-                        if tblGrid is not None:
-                            for idx, gc in enumerate(tblGrid.findall(qn('w:gridCol'))):
-                                if idx < len(widths):
-                                    gc.set(qn('w:w'), widths[idx])
-                        for tr in cloned.findall(qn('w:tr')):
-                            for idx, tc in enumerate(tr.findall(qn('w:tc'))):
-                                tcPr = tc.get_or_add_tcPr()
-                                tcW = tcPr.find(qn('w:tcW'))
-                                if tcW is not None and idx < len(widths):
-                                    tcW.set(qn('w:w'), widths[idx])
-                                if idx == 0:
-                                    # 校徽单元格：必须重置为 auto 行距与 0 缩进，防止继承正文样式导致裁剪顶部与右移
-                                    for p in tc.findall(qn('w:p')):
-                                        pPr = p.get_or_add_pPr()
-                                        sp = pPr.find(qn('w:spacing'))
-                                        if sp is None:
-                                            sp = parse_xml(f'<w:spacing {nsdecls("w")}/>')
-                                            pPr.append(sp)
-                                        sp.set(qn('w:line'), '240')
-                                        sp.set(qn('w:lineRule'), 'auto')
-                                        sp.set(qn('w:before'), '0')
-                                        sp.set(qn('w:after'), '0')
-                                        ind = pPr.find(qn('w:ind'))
-                                        if ind is None:
-                                            ind = parse_xml(f'<w:ind {nsdecls("w")}/>')
-                                            pPr.append(ind)
-                                        ind.set(qn('w:firstLine'), '0')
-                                        ind.set(qn('w:firstLineChars'), '0')
-                                        ind.set(qn('w:left'), '0')
-                                elif idx == 3:
-                                    vAlign = tcPr.find(qn('w:vAlign'))
-                                    if vAlign is None:
-                                        tcPr.append(parse_xml(f'<w:vAlign {nsdecls("w")} w:val="center"/>'))
-                                    else:
-                                        vAlign.set(qn('w:val'), 'center')
-                                    for p in tc.findall(qn('w:p')):
-                                        pPr = p.get_or_add_pPr()
-                                        sp = pPr.find(qn('w:spacing'))
-                                        if sp is None:
-                                            sp = parse_xml(f'<w:spacing {nsdecls("w")}/>')
-                                            pPr.append(sp)
-                                        sp.set(qn('w:line'), '240')
-                                        sp.set(qn('w:lineRule'), 'auto')
-                                        sp.set(qn('w:before'), '0')
-                                        sp.set(qn('w:after'), '0')
-                                        jc = pPr.find(qn('w:jc'))
-                                        if jc is None:
-                                            pPr.append(parse_xml(f'<w:jc {nsdecls("w")} w:val="center"/>'))
-                                        else:
-                                            jc.set(qn('w:val'), 'center')
-                                        # 显式指定五号字(21半磅)，确保单行水平垂直居中容纳
-                                        for r in p.findall('.//' + qn('w:r')):
-                                            rPr = r.get_or_add_rPr()
-                                            sz = rPr.find(qn('w:sz'))
-                                            if sz is None:
-                                                rPr.append(parse_xml(f'<w:sz {nsdecls("w")} w:val="21"/>'))
-                                            else:
-                                                sz.set(qn('w:val'), '21')
-                        # 校名单元格设为单倍行距，避免折行
-                        tr0 = cloned.findall(qn('w:tr'))[0] if cloned.findall(qn('w:tr')) else None
-                        if tr0 is not None and len(tr0.findall(qn('w:tc'))) > 1:
-                            for p in tr0.findall(qn('w:tc'))[1].findall(qn('w:p')):
-                                pPr = p.get_or_add_pPr()
-                                sp = pPr.find(qn('w:spacing'))
-                                if sp is not None:
-                                    sp.set(qn('w:line'), '240')
-                                    sp.set(qn('w:lineRule'), 'auto')
+                    if tag == 'tbl':
+                        apply_table_pagination_guards(cloned)
 
                 # 严密防御：OpenXML 规定表格所有单元格 (w:tc) 必须包含至少一个块级元素 (w:p)
                 for tc_el in cloned.findall('.//' + qn('w:tc')):
@@ -1546,24 +1746,32 @@ def render_docx_file(
         raise RuntimeError(f"内嵌目录标题未能写入书签: {', '.join(missing)}")
 
 
-def load_normalized_image_for_insertion(img_path: Path) -> Tuple[Optional[bytes], Tuple[int, int]]:
-    """按 EXIF Orientation 自动转正直插图片，无旋转标记时返回 None 以直接复用原文件字节。"""
+def load_normalized_image_for_insertion(
+    img_path: Path,
+    *,
+    landscape_rotation: str = "none",
+) -> Tuple[Optional[bytes], Tuple[int, int]]:
+    """按 EXIF Orientation 自动转正直插图片，并支持横向证书可选逆时针旋转 90°（landscape_rotation='ccw90'）。"""
     with Image.open(str(img_path)) as im:
         try:
             orientation = int(im.getexif().get(274, 1) or 1)
         except Exception:
             orientation = 1
-        if orientation not in (2, 3, 4, 5, 6, 7, 8):
-            return None, im.size
-        transposed = ImageOps.exif_transpose(im)
-        size = transposed.size
+        needs_exif = orientation in (2, 3, 4, 5, 6, 7, 8)
+        transposed = ImageOps.exif_transpose(im) if needs_exif else im
+        w_px, h_px = transposed.size
+        do_ccw = _should_rotate_landscape_ccw(w_px, h_px, landscape_rotation)
+        if not needs_exif and not do_ccw:
+            return None, (w_px, h_px)
+        final_im = transposed.rotate(90, expand=True) if do_ccw else transposed
+        size = final_im.size
         buf = io.BytesIO()
         suffix = img_path.suffix.lower()
         if suffix in (".jpg", ".jpeg"):
-            out_img = transposed if transposed.mode in ("RGB", "L") else transposed.convert("RGB")
+            out_img = final_im if final_im.mode in ("RGB", "L") else final_im.convert("RGB")
             out_img.save(buf, format="JPEG", quality=92, subsampling=0, optimize=True)
         else:
-            transposed.save(buf, format="PNG", optimize=False)
+            final_im.save(buf, format="PNG", optimize=False)
         return buf.getvalue(), size
 
 
@@ -1573,8 +1781,10 @@ def render_image_file(
     max_w_cm: Optional[float] = None,
     max_h_cm: Optional[float] = None,
     render_context: Optional[RenderContext] = None,
+    *,
+    landscape_rotation: str = "none",
 ):
-    """图片居中插入，自动按 EXIF 转正并限制最大宽高"""
+    """图片居中插入，自动按 EXIF 转正、可选横向证书逆时针旋转 90° 并限制最大宽高"""
     if render_context is not None:
         box = render_context.get_content_box()
         max_w_cm = max_w_cm if max_w_cm is not None else box.content_width_cm
@@ -1589,7 +1799,10 @@ def render_image_file(
     pf.space_after = Pt(4)
     pf.line_spacing_rule = WD_LINE_SPACING.SINGLE
 
-    normalized_bytes, (w_px, h_px) = load_normalized_image_for_insertion(img_path)
+    normalized_bytes, (w_px, h_px) = load_normalized_image_for_insertion(
+        img_path,
+        landscape_rotation=landscape_rotation,
+    )
     ratio = w_px / max(1, h_px)
     source_arg = io.BytesIO(normalized_bytes) if normalized_bytes is not None else str(img_path)
 
@@ -1638,13 +1851,15 @@ def add_invisible_heading_anchor(doc: Document, node: Dict[str, Any], need_page_
     sp = parse_xml(f'<w:spacing {nsdecls("w")} w:before="0" w:after="0" w:line="0" w:lineRule="exact"/>')
     pPr.append(sp)
     
-    r_bm = parse_xml(f'''
-        <w:r {nsdecls("w")}>
-            <w:bookmarkStart w:id="0" w:name="{bm_name}"/>
-            <w:bookmarkEnd w:id="0"/>
-        </w:r>
-    ''')
-    p._element.append(r_bm)
+    from .composition import _next_bookmark_id
+    bm_id = _next_bookmark_id(doc)
+    bm_start = OxmlElement("w:bookmarkStart")
+    bm_start.set(qn("w:id"), str(bm_id))
+    bm_start.set(qn("w:name"), str(bm_name))
+    bm_end = OxmlElement("w:bookmarkEnd")
+    bm_end.set(qn("w:id"), str(bm_id))
+    p._element.append(bm_start)
+    p._element.append(bm_end)
 
 
 def render_tree_node(

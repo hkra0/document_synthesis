@@ -51,13 +51,15 @@ MM_TO_TWIP = MM_TO_PT * PT_TO_TWIP  # ≈ 56.6929133858
 class LengthValue:
     """带单位的长度或缩进量"""
     value: float
-    unit: str  # "char" | "pt" | "mm"
+    unit: str  # "char" | "pt" | "mm" | "cm"
 
     def to_twip(self, base_font_size_pt: float = 12.0) -> int:
         if self.unit == "pt":
             return round(self.value * PT_TO_TWIP)
         elif self.unit == "mm":
             return round(self.value * MM_TO_TWIP)
+        elif self.unit == "cm":
+            return round(self.value * 10.0 * MM_TO_TWIP)
         elif self.unit == "char":
             # 1 char 缩进在 Word 中按所在段落基准字号的宽（通常 1 个全角字符或磅值）计算
             return round(self.value * base_font_size_pt * PT_TO_TWIP)
@@ -68,6 +70,8 @@ class LengthValue:
             return self.value
         elif self.unit == "mm":
             return self.value * MM_TO_PT
+        elif self.unit == "cm":
+            return self.value * 10.0 * MM_TO_PT
         elif self.unit == "char":
             return self.value * base_font_size_pt
         raise ValueError(f"不支持的单位: {self.unit}")
@@ -220,14 +224,16 @@ class TocSpec:
     max_level: int = 3
     leader: str = "dots"  # "dots" | "hyphens" | "underline" | "none"
     page_number_gap_mm: float = 5.0
+    super_title: Tuple[str, ...] = ()
+    right_indent_mm: Optional[float] = None
 
 
 @dataclass(frozen=True)
 class HeaderFooterSpec:
     """页眉与页脚定义"""
     mode: str = "managed"  # "managed" | "none" | "source"
-    format: str = "number"  # "number" | "dash_number" | "none"
-    alignment: str = "center"  # "left" | "center" | "right"
+    format: str = "number"  # "number" | "dash_number" | "em_dash_number" | "none"
+    alignment: str = "center"  # "left" | "center" | "right" | "mirror"
     style: Optional[str] = None
     text: Optional[str] = None
 

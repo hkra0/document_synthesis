@@ -253,7 +253,7 @@ def run_qa_assertions(pdf_path: str, ignore_front_pages: int = 4, page_roles=Non
         return dark_samples > max(12, (pix.width * pix.height) // 10000)
 
     def is_header_footer_page_num(line_str: str) -> bool:
-        clean = line_str.strip("- ").strip()
+        clean = line_str.strip("-—–－ \u3000").strip()
         if not clean:
             return False
         if clean.isdigit():

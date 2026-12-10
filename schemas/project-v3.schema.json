@@ -71,7 +71,13 @@
                 "additionalProperties": false,
                 "properties": {
                   "reference": { "type": "string" },
-                  "links": { "type": "string", "enum": ["internal", "none"] }
+                  "links": { "type": "string", "enum": ["internal", "none"] },
+                  "super_title": {
+                    "oneOf": [
+                      { "type": "string" },
+                      { "type": "array", "items": { "type": "string" } }
+                    ]
+                  }
                 }
               }
             }

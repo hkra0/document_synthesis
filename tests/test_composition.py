@@ -110,7 +110,14 @@ class CompositionTests(unittest.TestCase):
         original = self.body.read_bytes()
         result, path = self.assemble(self.config())
         self.assertEqual(result.styles["Body custom"].element.xml, style_before)
-        self.assertEqual([etree.tostring(child) for child in result.part.numbering_part.element][:len(numbering_before)], numbering_before)
+        result_numbering = [etree.tostring(child) for child in result.part.numbering_part.element]
+        for item in numbering_before:
+            self.assertIn(item, result_numbering)
+        tags = [child.tag for child in result.part.numbering_part.element]
+        if qn("w:abstractNum") in tags and qn("w:num") in tags:
+            last_abstract = max(i for i, t in enumerate(tags) if t == qn("w:abstractNum"))
+            first_num = tags.index(qn("w:num"))
+            self.assertLess(last_abstract, first_num)
         self.assertEqual(result.sections[-1].orientation, WD_ORIENT.LANDSCAPE)
         self.assertEqual(result.sections[-1].page_width, Inches(11.7))
         self.assertIn("Original body header", result.sections[-2].header.paragraphs[0].text)

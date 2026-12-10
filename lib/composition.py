@@ -356,34 +356,57 @@ def _replace_token_with_pageref(paragraph_element, bookmark_name):
     raise ValueError(f"草稿目录条目中没有找到页码占位: {bookmark_name}")
 
 
+def _parse_super_title_lines(raw_super) -> list:
+    if isinstance(raw_super, str):
+        return [line.strip() for line in raw_super.splitlines() if line.strip()]
+    if isinstance(raw_super, (list, tuple)):
+        return [str(line).strip() for line in raw_super if str(line).strip()]
+    return []
+
+
 def append_toc(doc, config, spec, nodes, pages, draft=False):
+    raw_spec_super = spec.get("toc", {}).get("super_title")
     if getattr(config, "schema_version", 1) >= 3 and getattr(config, "resolved_format", None):
         from .style_applier import add_styled_heading, add_styled_toc_entry
+        super_lines = _parse_super_title_lines(raw_spec_super) or list(getattr(config.resolved_format.toc, "super_title", ()) or ())
+        toc_bm_written = False
+        for line in super_lines:
+            add_styled_heading(
+                doc,
+                line,
+                level=1,
+                resolved_format=config.resolved_format,
+                bookmark_name=BOUNDARIES["toc"] if not toc_bm_written else None,
+                bookmark_id=900000 if not toc_bm_written else None,
+                role_name=config.resolved_format.toc.title_role,
+            )
+            toc_bm_written = True
         p = add_styled_heading(
             doc,
             config.resolved_format.toc.title,
             level=1,
             resolved_format=config.resolved_format,
-            bookmark_name=BOUNDARIES["toc"],
-            bookmark_id=900000,
+            bookmark_name=BOUNDARIES["toc"] if not toc_bm_written else None,
+            bookmark_id=900000 if not toc_bm_written else None,
             role_name=config.resolved_format.toc.title_role,
         )
     else:
-        super_title = (spec.get("toc", {}).get("super_title") or "").strip()
-        if super_title:
+        super_lines = _parse_super_title_lines(raw_spec_super)
+        for idx, line in enumerate(super_lines):
             p_super = doc.add_paragraph()
             p_super.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            p_super.paragraph_format.space_before = Pt(12)
+            p_super.paragraph_format.space_before = Pt(12 if idx == 0 else 4)
             p_super.paragraph_format.space_after = Pt(6)
-            set_run_fonts(p_super.add_run(super_title), config.fonts["title"], 22, bold=True, font_en=config.fonts["en"])
-            add_bookmark(p_super._p, BOUNDARIES["toc"], 900000)
+            set_run_fonts(p_super.add_run(line), config.fonts["title"], 22, bold=True, font_en=config.fonts["en"])
+            if idx == 0:
+                add_bookmark(p_super._p, BOUNDARIES["toc"], 900000)
 
         p = doc.add_paragraph()
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        p.paragraph_format.space_before = Pt(6 if super_title else 18)
-        p.paragraph_format.space_after = Pt(12 if super_title else 16)
-        set_run_fonts(p.add_run("目  录"), config.fonts["title"], 18 if super_title else 22, bold=True, font_en=config.fonts["en"])
-        if not super_title:
+        p.paragraph_format.space_before = Pt(6 if super_lines else 18)
+        p.paragraph_format.space_after = Pt(12 if super_lines else 16)
+        set_run_fonts(p.add_run("目  录"), config.fonts["title"], 18 if super_lines else 22, bold=True, font_en=config.fonts["en"])
+        if not super_lines:
             add_bookmark(p._p, BOUNDARIES["toc"], 900000)
     from .styles import add_toc_entry_with_hyperlink
     reference = spec.get("toc", {}).get("reference")
@@ -439,16 +462,24 @@ def normalize_body_sections(doc, config, page_sequence=None, is_seq_start=False)
         return
     fmt = page_sequence.format if page_sequence else "decimal"
     start_val = page_sequence.start if (page_sequence and is_seq_start) else (1 if not page_sequence else None)
+    is_mirror_footer = bool(
+        not preserve_layout
+        and getattr(config, "schema_version", 1) >= 3
+        and getattr(config, "resolved_format", None)
+        and getattr(config.resolved_format.footer, "alignment", None) == "mirror"
+    )
+    if is_mirror_footer:
+        doc.settings.odd_and_even_pages_header_footer = True
     for index, section in enumerate(doc.sections):
         if not preserve_layout and getattr(config, "schema_version", 1) >= 3 and getattr(config, "resolved_format", None):
             _apply_config_page_setup(section, config)
             from .style_applier import setup_styled_footer
-            setup_styled_footer(section, config.resolved_format, start_page=start_val if index == 0 else None)
+            setup_styled_footer(section, config.resolved_format, start_page=start_val if index == 0 else None, document=doc)
         elif not preserve_layout:
             setup_footer(section, start_page=start_val if index == 0 else None, font_en=config.fonts["en"])
         # Alternate footer variants must not leak old page numbering into a
-        # managed section. preserve/source 不接管故事流。
-        if not preserve_layout:
+        # managed section. preserve/source 不接管故事流；mirror 模式已独立写入奇偶页脚。
+        if not preserve_layout and not is_mirror_footer:
             for footer in (section.first_page_footer, section.even_page_footer):
                 footer.is_linked_to_previous = False
                 for child in list(footer._element):
@@ -465,10 +496,14 @@ def normalize_body_sections(doc, config, page_sequence=None, is_seq_start=False)
             pgnum.set(qn("w:start"), str(start_val))
         elif qn("w:start") in pgnum.attrib and (index > 0 or not is_seq_start):
             del pgnum.attrib[qn("w:start")]
+        from .styles import SECTPR_ORDER, normalize_openxml_element_order
+        normalize_openxml_element_order(secPr, SECTPR_ORDER)
     # A prepended cover must never become the body's inherited header.
     if not preserve_layout:
         for header in (doc.sections[0].header, doc.sections[0].first_page_header, doc.sections[0].even_page_header):
             header.is_linked_to_previous = False
+        from .styles import SECTPR_ORDER, normalize_openxml_element_order
+        normalize_openxml_element_order(doc.sections[0]._sectPr, SECTPR_ORDER)
 
 
 from .package_importer import PackageImporter, validate_relationship_closure
@@ -657,81 +692,148 @@ def assemble_document(config, spec, body_path, nodes, pages, out_path, odd_page_
                 mark_end(pdoc, pid)
                 built_parts.append((pid, pkind, pdoc, part_def))
 
+        from .styles import PPR_ORDER, SECTPR_ORDER, normalize_openxml_element_order
+
+        def _append_part_sequential(target_doc, pid, next_doc, part_def):
+            importer = PackageImporter(
+                source=next_doc,
+                target=target_doc,
+                style_prefix=f"SynthPart_{pid}_",
+                part_prefix=f"synthPart_{pid}",
+                strict_rels=True,
+                preserve_native_numbering=True,
+                sanitize_objects=not (getattr(config, "schema_version", 1) >= 3),
+            )
+            curr_sectPr = target_doc.element.body.find(qn("w:sectPr"))
+            boundary = OxmlElement("w:p")
+            ppr = OxmlElement("w:pPr")
+            spacing = OxmlElement("w:spacing")
+            for key, value in (("before", "0"), ("after", "0"), ("line", "20"), ("lineRule", "exact")):
+                spacing.set(qn(f"w:{key}"), value)
+            ppr.append(spacing)
+
+            sec_type = getattr(part_def, "section_type", "nextPage") if part_def else "nextPage"
+            copied_sectPr = copy.deepcopy(curr_sectPr)
+            type_el = copied_sectPr.find(qn("w:type"))
+            if type_el is None:
+                type_el = OxmlElement("w:type")
+                copied_sectPr.append(type_el)
+            # The paragraph-level sectPr closes the preceding section;
+            # its type must not turn the first section itself into an
+            # odd/even-page section.  The imported final sectPr below
+            # carries the start mode for the new part.
+            copied_sectPr.remove(type_el)
+            normalize_openxml_element_order(copied_sectPr, SECTPR_ORDER)
+            ppr.append(copied_sectPr)
+            normalize_openxml_element_order(ppr, PPR_ORDER)
+            boundary.append(ppr)
+
+            insert_idx = target_doc.element.body.index(curr_sectPr)
+            if odd_page_padding and pid in odd_page_padding:
+                # Some Word builds do not honor oddPage on a section
+                # assembled from imported package parts.  Once a measured
+                # pass proves that the next part landed on an even page,
+                # add one explicit page break before the section so the
+                # next pass has a deterministic blank-page slot.
+                for _ in range(2):
+                    padding = OxmlElement("w:p")
+                    padding_run = OxmlElement("w:r")
+                    padding_break = OxmlElement("w:br")
+                    padding_break.set(qn("w:type"), "page")
+                    padding_run.append(padding_break)
+                    padding.append(padding_run)
+                    target_doc.element.body.insert(insert_idx, padding)
+                    insert_idx += 1
+            target_doc.element.body.insert(insert_idx, boundary)
+
+            next_sectPr = next_doc.element.body.find(qn("w:sectPr"))
+            for el in next_doc.element.body:
+                if el.tag != qn("w:sectPr"):
+                    insert_idx = target_doc.element.body.index(curr_sectPr)
+                    target_doc.element.body.insert(insert_idx, importer.element(el))
+
+            if next_sectPr is not None:
+                imported_next_sectPr = importer.element(copy.deepcopy(next_sectPr))
+                next_type = imported_next_sectPr.find(qn("w:type"))
+                if next_type is None:
+                    next_type = OxmlElement("w:type")
+                    imported_next_sectPr.append(next_type)
+                next_type.set(qn("w:val"), sec_type)
+                normalize_openxml_element_order(imported_next_sectPr, SECTPR_ORDER)
+                target_doc.element.body.replace(curr_sectPr, imported_next_sectPr)
+
         if not built_parts:
             result = Document()
         elif len(built_parts) == 1:
             result = built_parts[0][2]
-        else:
-            result = built_parts[0][2]
-            for pid, pkind, next_doc, part_def in built_parts[1:]:
-                importer = PackageImporter(
-                    source=next_doc,
-                    target=result,
-                    style_prefix=f"SynthPart_{pid}_",
-                    part_prefix=f"synthPart_{pid}",
-                    strict_rels=True,
-                    preserve_native_numbering=True,
-                    sanitize_objects=not (getattr(config, "schema_version", 1) >= 3),
-                )
-                curr_sectPr = result.element.body.find(qn("w:sectPr"))
+        elif (
+            built_parts[-1][1] == "content"
+            and all(pkind in {"cover", "generated_toc"} for _, pkind, _, _ in built_parts[:-1])
+        ):
+            # 常见布局（[cover?, toc?, body]）：先合并体量极小的前置部件，再前插到正文包中，
+            # 避免将数十/上百 MB 正文反向深拷贝进 10 KB 目录包导致分钟级性能退化。
+            front_parts = built_parts[:-1]
+            front_doc = front_parts[0][2]
+            for f_pid, _, f_next_doc, f_part_def in front_parts[1:]:
+                _append_part_sequential(front_doc, f_pid, f_next_doc, f_part_def)
+
+            body_pid, _, result, body_part_def = built_parts[-1]
+            sec_type = getattr(body_part_def, "section_type", "nextPage") if body_part_def else "nextPage"
+            importer = PackageImporter(
+                source=front_doc,
+                target=result,
+                style_prefix="SynthFront_",
+                part_prefix="synthFront",
+                strict_rels=True,
+                preserve_native_numbering=True,
+                sanitize_objects=not (getattr(config, "schema_version", 1) >= 3),
+            )
+            prefix = [importer.element(e) for e in front_doc.element.body if e.tag != qn("w:sectPr")]
+            if odd_page_padding and body_pid in odd_page_padding:
+                for _ in range(2):
+                    padding = OxmlElement("w:p")
+                    padding_run = OxmlElement("w:r")
+                    padding_break = OxmlElement("w:br")
+                    padding_break.set(qn("w:type"), "page")
+                    padding_run.append(padding_break)
+                    padding.append(padding_run)
+                    prefix.append(padding)
+
+            front_sectPr = front_doc.element.body.find(qn("w:sectPr"))
+            if front_sectPr is not None:
+                copied_front_sectPr = copy.deepcopy(front_sectPr)
+                if len(front_parts) == 1:
+                    type_el = copied_front_sectPr.find(qn("w:type"))
+                    if type_el is not None:
+                        copied_front_sectPr.remove(type_el)
+                imported_front_sectPr = importer.element(copied_front_sectPr)
+                normalize_openxml_element_order(imported_front_sectPr, SECTPR_ORDER)
                 boundary = OxmlElement("w:p")
                 ppr = OxmlElement("w:pPr")
                 spacing = OxmlElement("w:spacing")
                 for key, value in (("before", "0"), ("after", "0"), ("line", "20"), ("lineRule", "exact")):
                     spacing.set(qn(f"w:{key}"), value)
                 ppr.append(spacing)
-                
-                sec_type = getattr(part_def, "section_type", "nextPage") if part_def else "nextPage"
-                copied_sectPr = copy.deepcopy(curr_sectPr)
-                type_el = copied_sectPr.find(qn("w:type"))
-                if type_el is None:
-                    type_el = OxmlElement("w:type")
-                    copied_sectPr.append(type_el)
-                # The paragraph-level sectPr closes the preceding section;
-                # its type must not turn the first section itself into an
-                # odd/even-page section.  The imported final sectPr below
-                # carries the start mode for the new part.
-                copied_sectPr.remove(type_el)
-                ppr.append(copied_sectPr)
+                ppr.append(imported_front_sectPr)
+                normalize_openxml_element_order(ppr, PPR_ORDER)
                 boundary.append(ppr)
+                prefix.append(boundary)
 
-                insert_idx = result.element.body.index(curr_sectPr)
-                if odd_page_padding and pid in odd_page_padding:
-                    # Some Word builds do not honor oddPage on a section
-                    # assembled from imported package parts.  Once a measured
-                    # pass proves that the next part landed on an even page,
-                    # add one explicit page break before the section so the
-                    # next pass has a deterministic blank-page slot.
-                    for _ in range(2):
-                        padding = OxmlElement("w:p")
-                        padding_run = OxmlElement("w:r")
-                        padding_break = OxmlElement("w:br")
-                        padding_break.set(qn("w:type"), "page")
-                        padding_run.append(padding_break)
-                        padding.append(padding_run)
-                        result.element.body.insert(insert_idx, padding)
-                        insert_idx += 1
-                result.element.body.insert(insert_idx, boundary)
+            first_body_sectPr = result.sections[0]._sectPr if result.sections else result.element.body.find(qn("w:sectPr"))
+            if first_body_sectPr is not None:
+                next_type = first_body_sectPr.find(qn("w:type"))
+                if next_type is None:
+                    next_type = OxmlElement("w:type")
+                    first_body_sectPr.append(next_type)
+                next_type.set(qn("w:val"), sec_type)
+                normalize_openxml_element_order(first_body_sectPr, SECTPR_ORDER)
 
-                next_sectPr = next_doc.element.body.find(qn("w:sectPr"))
-                for el in next_doc.element.body:
-                    if el.tag != qn("w:sectPr"):
-                        insert_idx = result.element.body.index(curr_sectPr)
-                        result.element.body.insert(insert_idx, importer.element(el))
-                
-                if next_sectPr is not None:
-                    imported_next_sectPr = importer.element(copy.deepcopy(next_sectPr))
-                    # Word resolves the start mode of the imported section
-                    # from the section properties that terminate the assembled
-                    # body.  Keep the boundary marker for compatibility, but
-                    # also carry the declared mode onto the imported section
-                    # so oddPage/evenPage survives package assembly.
-                    next_type = imported_next_sectPr.find(qn("w:type"))
-                    if next_type is None:
-                        next_type = OxmlElement("w:type")
-                        imported_next_sectPr.append(next_type)
-                    next_type.set(qn("w:val"), sec_type)
-                    result.element.body.replace(curr_sectPr, imported_next_sectPr)
+            for element in reversed(prefix):
+                result.element.body.insert(0, element)
+        else:
+            result = built_parts[0][2]
+            for pid, pkind, next_doc, part_def in built_parts[1:]:
+                _append_part_sequential(result, pid, next_doc, part_def)
     _strip_conflicting_mirror_margins(result)
     renumber_bookmarks(result)
     # Drawing IDs also share a document namespace across imported parts.
@@ -739,11 +841,15 @@ def assemble_document(config, spec, body_path, nodes, pages, out_path, odd_page_
         element.set("id", str(index))
 
     # rId 存在本身不足以证明关系闭包有效；在写出文档前检查所有 XML
-    # 部件的引用、目标部件和图片/超链接关系类型。
+    # 部件的引用、目标部件和图片/超链接关系类型，并执行 OOXML 结构预检。
     validate_relationship_closure(result)
 
     # 更新文档内的受控字段（题注序列 SEQ、书签引用 REF、页码引用 PAGEREF）
     from .field_updater import FieldUpdater
     FieldUpdater(pages if isinstance(pages, dict) else {}, defer_pagerefs=draft).update_document_fields(result)
+
+    from .ooxml_validator import assert_valid_docx_ooxml, normalize_document_ooxml_order
+    normalize_document_ooxml_order(result)
+    assert_valid_docx_ooxml(result, strict_order=True)
 
     result.save(str(out_path))

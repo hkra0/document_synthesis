@@ -264,6 +264,36 @@ def adapt_table_to_content_box(table: Any, content_box: ContentBox) -> bool:
     return True
 
 
+def apply_table_pagination_guards(table: Any) -> bool:
+    """为导入的数据表格添加跨页防护：
+    1. 所有行添加 <w:cantSplit/>，防止单个单元格内容在跨页处撕裂；
+    2. 多行数据表首行（含文本且非纯大图封面表）添加 <w:tblHeader/>，跨页自动重复表头。
+    """
+    from docx.oxml import OxmlElement
+
+    tbl_elem = getattr(table, "_tbl", table)
+    rows = tbl_elem.findall(qn("w:tr"))
+    if not rows:
+        return False
+
+    modified = False
+    for idx, tr in enumerate(rows):
+        tr_pr = tr.find(qn("w:trPr"))
+        if tr_pr is None:
+            tr_pr = OxmlElement("w:trPr")
+            tr.insert(0, tr_pr)
+        if tr_pr.find(qn("w:cantSplit")) is None:
+            tr_pr.append(OxmlElement("w:cantSplit"))
+            modified = True
+        if idx == 0 and len(rows) >= 2:
+            row_txt = "".join(t.text or "" for t in tr.iter(qn("w:t"))).strip()
+            has_drawing = tr.find(f".//{qn('w:drawing')}") is not None
+            if row_txt and not has_drawing and tr_pr.find(qn("w:tblHeader")) is None:
+                tr_pr.append(OxmlElement("w:tblHeader"))
+                modified = True
+    return modified
+
+
 def isolate_section_boundaries(section: Any) -> None:
     """断开节的页眉页脚与上一节的关联（is_linked_to_previous = False），
     确保封面、目录、主文或保留区跨节时不发生页眉页脚泄漏。

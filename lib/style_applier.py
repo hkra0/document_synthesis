@@ -379,6 +379,16 @@ def apply_roles(
             # mixed 的 NodeRef scope 依赖这个分支保护未托管区域。
             continue
 
+        # 纯图段落（无可见正文文本但含绘图/图片）不应套用正文角色的首行缩进与两端对齐，
+        # 否则会把居中展示的证书/扫描件整体向右推偏 2 个字符。
+        has_graphic = (
+            p._p.find(f".//{qn('w:drawing')}") is not None
+            or p._p.find(f".//{qn('w:pict')}") is not None
+        )
+        if target_role == "body" and has_graphic and not p.text.strip():
+            preserved_inline_count += 1
+            continue
+
         role_dist[target_role] = role_dist.get(target_role, 0) + 1
         target_style_id = role_to_style_id.get(target_role, "SynthBody")
         role_spec = resolved_format.roles.get(target_role)
@@ -733,53 +743,76 @@ def add_styled_toc_entry(
     p_pr.append(tabs_el)
     normalize_openxml_element_order(p_pr, PPR_ORDER)
 
-    # 如果有书签跳转则封装超链接
+    # 如果有书签跳转则封装超链接（使用 OxmlElement 赋值 .text，避免含 < > & 等字符引发 XMLSyntaxError）
     if bookmark_name:
-        hlink = parse_xml(f'<w:hyperlink {nsdecls("w")} w:anchor="{bookmark_name}"/>')
-        r1 = parse_xml(f'<w:r {nsdecls("w")}><w:t>{text}</w:t></w:r>')
-        r2 = parse_xml(f'<w:r {nsdecls("w")}><w:tab/><w:t>{page_num}</w:t></w:r>')
+        hlink = OxmlElement("w:hyperlink")
+        hlink.set(qn("w:anchor"), str(bookmark_name))
+        hlink.set(qn("w:history"), "1")
+
+        r1 = OxmlElement("w:r")
+        t1 = OxmlElement("w:t")
+        text_str = str(text)
+        if text_str.startswith(" ") or text_str.endswith(" "):
+            t1.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        t1.text = text_str
+        r1.append(t1)
+
+        r2 = OxmlElement("w:r")
+        r2.append(OxmlElement("w:tab"))
+        t2 = OxmlElement("w:t")
+        t2.text = str(page_num)
+        r2.append(t2)
+
         _apply_direct_xml_run_style(r1, style_def)
         _apply_direct_xml_run_style(r2, style_def)
         hlink.append(r1)
         hlink.append(r2)
         p._p.append(hlink)
     else:
-        r1 = p.add_run(text)
+        r1 = p.add_run(str(text))
         r2 = p.add_run(f"\t{page_num}")
         _apply_direct_run_style(r1, style_def)
         _apply_direct_run_style(r2, style_def)
 
     _apply_direct_paragraph_style(p, style_def)
 
+    # 若配置了目录右侧缩进走廊（right_indent_mm 或样式 right_indent），同时关闭悬挂标点
+    # overflowPunct，避免以 ）/》 结尾的长标题把页码挤到纯点线下一行。
+    right_twip: Optional[int] = None
+    if style_def and style_def.paragraph and style_def.paragraph.right_indent:
+        base_pt = style_def.run.size_pt if (style_def.run and style_def.run.size_pt) else 12.0
+        right_twip = style_def.paragraph.right_indent.to_twip(base_pt)
+    elif getattr(resolved_format.toc, "right_indent_mm", None):
+        from .format_schema import MM_TO_TWIP
+        right_twip = int(round(resolved_format.toc.right_indent_mm * MM_TO_TWIP))
+    if right_twip and right_twip > 0:
+        p_pr_now = p._p.get_or_add_pPr()
+        ind_el = p_pr_now.find(qn("w:ind"))
+        if ind_el is None:
+            ind_el = OxmlElement("w:ind")
+            p_pr_now.append(ind_el)
+        ind_el.set(qn("w:right"), str(right_twip))
+        op_el = p_pr_now.find(qn("w:overflowPunct"))
+        if op_el is None:
+            op_el = OxmlElement("w:overflowPunct")
+            p_pr_now.append(op_el)
+        op_el.set(qn("w:val"), "0")
+
+    normalize_openxml_element_order(p._p.get_or_add_pPr(), PPR_ORDER)
+
     return p
 
 
-def setup_styled_footer(
-    section,
-    resolved_format: ResolvedFormat,
-    start_page: Optional[int] = None,
-):
-    """基于 resolved_format.footer 配置分节页脚"""
-    footer_spec = resolved_format.footer
-    if footer_spec.mode == "source":
-        # 源页脚由调用方在 preserve/source 路径复制；目标适配器不能覆盖它。
-        return
-    if footer_spec.mode == "none":
-        section.footer.is_linked_to_previous = False
-        section.footer.paragraphs[0].text = ""
-        return
-
-    footer = section.footer
-    footer.is_linked_to_previous = False
-    p = footer.paragraphs[0]
+def _fill_styled_footer_part(footer_part, jc_val: str, footer_spec, footer_style) -> None:
+    """将统一页码域与对齐方式写入指定页脚部件（奇数/偶数/首页）。"""
+    footer_part.is_linked_to_previous = False
+    p = footer_part.paragraphs[0]
     p.text = ""
     p_pr = p._p.get_or_add_pPr()
 
     for child in list(p_pr.findall(qn("w:jc"))):
         p_pr.remove(child)
 
-    role_spec = resolved_format.roles.get("footer")
-    footer_style = resolved_format.styles.get(role_spec.style) if role_spec else resolved_format.styles.get("footer")
     if footer_style:
         p_style = p_pr.find(qn("w:pStyle"))
         if p_style is None:
@@ -788,23 +821,21 @@ def setup_styled_footer(
         p_style.set(qn("w:val"), ROLE_STYLE_ID_MAP.get("footer", ("SynthFooter", ""))[0])
         _apply_direct_paragraph_style(p, footer_style)
 
-    # 对齐
-    jc_val = footer_spec.alignment
     jc = p_pr.find(qn("w:jc"))
     if jc is None:
         jc = OxmlElement("w:jc")
         p_pr.append(jc)
     jc.set(qn("w:val"), jc_val)
 
-    # 页码格式
-    if footer_spec.format == "dash_number":
-        run = p.add_run("- ")
+    if footer_spec.format in ("dash_number", "em_dash_number"):
+        dash = "—" if footer_spec.format == "em_dash_number" else "-"
+        run = p.add_run(f"{dash} ")
         _apply_direct_run_style(run, footer_style)
         fld = parse_xml(f'<w:fldSimple {nsdecls("w")} w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>')
         for run_element in fld.iter(qn("w:r")):
             _apply_direct_xml_run_style(run_element, footer_style)
         p._p.append(fld)
-        run = p.add_run(" -")
+        run = p.add_run(f" {dash}")
         _apply_direct_run_style(run, footer_style)
     elif footer_spec.format == "number":
         fld = parse_xml(f'<w:fldSimple {nsdecls("w")} w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>')
@@ -814,7 +845,37 @@ def setup_styled_footer(
 
     normalize_openxml_element_order(p_pr, PPR_ORDER)
 
+
+def setup_styled_footer(
+    section,
+    resolved_format: ResolvedFormat,
+    start_page: Optional[int] = None,
+    document: Optional[Document] = None,
+):
+    """基于 resolved_format.footer 配置分节页脚，支持双面奇右偶左镜像页码 (alignment='mirror') 与 GB/T 9704 破折号 (format='em_dash_number')。"""
+    footer_spec = resolved_format.footer
+    if footer_spec.mode == "source":
+        # 源页脚由调用方在 preserve/source 路径复制；目标适配器不能覆盖它。
+        return
+    if footer_spec.mode == "none":
+        section.footer.is_linked_to_previous = False
+        section.footer.paragraphs[0].text = ""
+        return
+
+    role_spec = resolved_format.roles.get("footer")
+    footer_style = resolved_format.styles.get(role_spec.style) if role_spec else resolved_format.styles.get("footer")
+
+    if footer_spec.alignment == "mirror":
+        if document is not None:
+            document.settings.odd_and_even_pages_header_footer = True
+        _fill_styled_footer_part(section.footer, "right", footer_spec, footer_style)
+        _fill_styled_footer_part(section.even_page_footer, "left", footer_spec, footer_style)
+        _fill_styled_footer_part(section.first_page_footer, "right", footer_spec, footer_style)
+    else:
+        _fill_styled_footer_part(section.footer, footer_spec.alignment, footer_spec, footer_style)
+
     # 连续页码或起始页码
+    from .styles import SECTPR_ORDER
     secPr = section._sectPr
     if start_page is not None:
         pgNumType = secPr.find(qn("w:pgNumType"))
@@ -826,3 +887,4 @@ def setup_styled_footer(
         pgNumType = secPr.find(qn("w:pgNumType"))
         if pgNumType is not None and qn("w:start") in pgNumType.attrib:
             del pgNumType.attrib[qn("w:start")]
+    normalize_openxml_element_order(secPr, SECTPR_ORDER)

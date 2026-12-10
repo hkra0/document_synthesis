@@ -351,9 +351,19 @@ def prepare_project_build(source_path: Path, config: Any) -> PreparedBuild:
     source_hashes = {str(path): compute_sha256(path) for path in source_files}
 
     # 目录型输入也先建立 DOCX 的原始 NodeRef；跨文件身份包含各自源哈希。
+    # 仅对本次大纲实际引用的有效 DOCX 执行深度检查，避免同目录下已排除/未引用的 0 字节占位文件阻断 --plan。
     if strategy in {"directory_tree", "explicit_tree"}:
+        referenced_files = {
+            (source_path / item["file"]).resolve()
+            for item in flat_nodes
+            if item.get("file")
+        }
         for path in source_files:
             if path.suffix.lower() != ".docx" or any(item.file_path == str(path) for item in inspections):
+                continue
+            if strategy == "explicit_tree" and path not in referenced_files:
+                continue
+            if strategy == "directory_tree" and referenced_files and path not in referenced_files:
                 continue
             inspection = inspect_docx(path)
             inspections.append(inspection)

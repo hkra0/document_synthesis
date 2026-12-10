@@ -393,8 +393,13 @@ def _normalize_documents(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
                 raise ConfigError(f"output.{field}.toc 必须是对象。")
             if any(key not in {"reference", "links", "super_title"} and not _is_comment_key(key) for key in toc):
                 raise ConfigError(f"output.{field}.toc 包含不支持的字段。")
-            if "super_title" in toc and not isinstance(toc["super_title"], str):
-                raise ConfigError(f"output.{field}.toc.super_title 必须是字符串。")
+            if "super_title" in toc:
+                st = toc["super_title"]
+                if not (
+                    isinstance(st, str)
+                    or (isinstance(st, list) and all(isinstance(item, str) for item in st))
+                ):
+                    raise ConfigError(f"output.{field}.toc.super_title 必须是字符串或字符串数组。")
             reference = toc.get("reference", doc_id if has_content else None)
             if not isinstance(reference, str) or not reference:
                 raise ConfigError(f"output.{field}.toc.reference 必须指向含正文/内容的交付文档 ID。")

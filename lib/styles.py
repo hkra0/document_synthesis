@@ -73,21 +73,45 @@ def add_toc_entry_with_hyperlink(doc: Document, text: str, page_num: int, level:
         pPr.append(tabs)
     
     if bookmark_name:
-        text = escape(text)
-        hlink = parse_xml(f'<w:hyperlink {nsdecls("w")} w:anchor="{bookmark_name}" w:history="1"/>')
-        r_t = parse_xml(f'<w:r {nsdecls("w")}><w:t>{text}</w:t></w:r>')
-        r_tab = parse_xml(f'<w:r {nsdecls("w")}><w:tab/></w:r>')
-        r_p = parse_xml(f'<w:r {nsdecls("w")}><w:t>{page_num}</w:t></w:r>')
-        
+        hlink = OxmlElement('w:hyperlink')
+        hlink.set(qn('w:anchor'), str(bookmark_name))
+        hlink.set(qn('w:history'), '1')
+
+        r_t = OxmlElement('w:r')
+        t_el = OxmlElement('w:t')
+        text_str = str(text)
+        if text_str.startswith(' ') or text_str.endswith(' '):
+            t_el.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve')
+        t_el.text = text_str
+        r_t.append(t_el)
+
+        r_tab = OxmlElement('w:r')
+        r_tab.append(OxmlElement('w:tab'))
+
+        r_p = OxmlElement('w:r')
+        p_t_el = OxmlElement('w:t')
+        p_t_el.text = str(page_num)
+        r_p.append(p_t_el)
+
         for r_el in [r_t, r_tab, r_p]:
             rPr = r_el.get_or_add_rPr()
-            rFonts = parse_xml(f'<w:rFonts {nsdecls("w")} w:ascii="{font_en}" w:eastAsia="{font_cn}" w:hAnsi="{font_en}" w:cs="{font_en}"/>')
+            rFonts = OxmlElement('w:rFonts')
+            rFonts.set(qn('w:ascii'), font_en)
+            rFonts.set(qn('w:eastAsia'), font_cn)
+            rFonts.set(qn('w:hAnsi'), font_en)
+            rFonts.set(qn('w:cs'), font_en)
             rPr.append(rFonts)
             if is_bold:
-                rPr.append(parse_xml(f'<w:b {nsdecls("w")}/>'))
-            rPr.append(parse_xml(f'<w:color {nsdecls("w")} w:val="000000"/>'))
-            rPr.append(parse_xml(f'<w:sz {nsdecls("w")} w:val="32"/>'))
-            rPr.append(parse_xml(f'<w:szCs {nsdecls("w")} w:val="32"/>'))
+                rPr.append(OxmlElement('w:b'))
+            col = OxmlElement('w:color')
+            col.set(qn('w:val'), '000000')
+            rPr.append(col)
+            sz = OxmlElement('w:sz')
+            sz.set(qn('w:val'), '32')
+            rPr.append(sz)
+            szcs = OxmlElement('w:szCs')
+            szcs.set(qn('w:val'), '32')
+            rPr.append(szcs)
             hlink.append(r_el)
         p._element.append(hlink)
     else:
@@ -152,18 +176,18 @@ def setup_footer(section, start_page: Optional[int] = None, font_en: str = "Time
     r3 = p.add_run(" -")
     set_run_fonts(r3, "宋体", 10.5, font_en=font_en)
     
+    secPr = section._sectPr
     if start_page is not None:
-        secPr = section._sectPr
         pgNumType = secPr.find(qn('w:pgNumType'))
         if pgNumType is None:
             pgNumType = parse_xml(f'<w:pgNumType {nsdecls("w")}/>')
             secPr.append(pgNumType)
         pgNumType.set(qn('w:start'), str(start_page))
     else:
-        secPr = section._sectPr
         pgNumType = secPr.find(qn('w:pgNumType'))
         if pgNumType is not None and qn('w:start') in pgNumType.attrib:
             del pgNumType.attrib[qn('w:start')]
+    normalize_openxml_element_order(secPr, SECTPR_ORDER)
 
 
 BLUE_THEME_COLORS = {
@@ -187,38 +211,117 @@ def neutralize_document_styles(doc: Document):
                 col.attrib.pop(qn('w:themeTint'), None)
 
 
-def merge_styles_into_doc(doc_src: Document, doc_dst: Document):
-    """合并源文档样式库至目标文档，清除 Office 默认的蓝色主题色"""
+def merge_styles_into_doc(doc_src: Document, doc_dst: Document) -> Dict[str, str]:
+    """合并源文档样式库至目标文档，去重 WPS 数字内置样式名、确保单默认样式并清除默认蓝色主题色。
+
+    返回源 styleId -> 目标 styleId 的重映射表，供调用方同步改写克隆段落/表格的样式引用。
+    """
     dst_styles_el = doc_dst.part.styles._element
     src_styles_el = doc_src.part.styles._element
-    
-    dst_styles_map = {}
+
+    dst_styles_map: Dict[str, Any] = {}
+    dst_by_type_name: Dict[tuple, str] = {}
+    default_by_type: Dict[str, str] = {}
     for s in dst_styles_el.findall(qn('w:style')):
         sid = s.get(qn('w:styleId'))
-        if sid:
-            dst_styles_map[sid] = s
-            
+        if not sid:
+            continue
+        s_type = s.get(qn('w:type'), 'paragraph')
+        dst_styles_map[sid] = s
+        name_el = s.find(qn('w:name'))
+        name_val = (name_el.get(qn('w:val')) or '').strip() if name_el is not None else ''
+        if name_val:
+            dst_by_type_name.setdefault((s_type, name_val.lower()), sid)
+        if s.get(qn('w:default')) in ('1', 'true'):
+            if s_type not in default_by_type:
+                default_by_type[s_type] = sid
+            else:
+                s.attrib.pop(qn('w:default'), None)
+
+    style_id_remap: Dict[str, str] = {}
+    appended_styles: List[Any] = []
     for src_s in src_styles_el.findall(qn('w:style')):
         sid = src_s.get(qn('w:styleId'))
         if not sid:
             continue
         s_type = src_s.get(qn('w:type'), 'paragraph')
-        if s_type in ('paragraph', 'character', 'table'):
-            if sid in dst_styles_map:
-                dst_s = dst_styles_map[sid]
-                dst_styles_el.remove(dst_s)
-            cloned_s = copy.deepcopy(src_s)
-            for rPr in cloned_s.findall('.//' + qn('w:rPr')):
-                col = rPr.find(qn('w:color'))
-                if col is not None:
-                    c_val = col.get(qn('w:val'), '').upper()
-                    if c_val in BLUE_THEME_COLORS:
-                        col.set(qn('w:val'), '000000')
-                    col.attrib.pop(qn('w:themeColor'), None)
-                    col.attrib.pop(qn('w:themeShade'), None)
-                    col.attrib.pop(qn('w:themeTint'), None)
-            dst_styles_el.append(cloned_s)
-            dst_styles_map[sid] = cloned_s
+        if s_type not in ('paragraph', 'character', 'table'):
+            continue
+
+        name_el = src_s.find(qn('w:name'))
+        name_val = (name_el.get(qn('w:val')) or '').strip() if name_el is not None else ''
+        type_name_key = (s_type, name_val.lower()) if name_val else None
+
+        # WPS 源文档常以纯数字 styleId（如 "1", "8", "11"）表示内置样式（Normal / Default Paragraph Font）。
+        # 若目标文档中已存在同 (type, name) 的规范样式，直接复用并记录重映射，避免重复样式名导致 Word 拒绝打开。
+        if type_name_key and type_name_key in dst_by_type_name:
+            existing_sid = dst_by_type_name[type_name_key]
+            if existing_sid != sid:
+                style_id_remap[sid] = existing_sid
+                continue
+
+        was_default_target = False
+        if sid in dst_styles_map:
+            dst_s = dst_styles_map[sid]
+            was_default_target = default_by_type.get(s_type) == sid
+            dst_styles_el.remove(dst_s)
+
+        cloned_s = copy.deepcopy(src_s)
+        is_src_default = cloned_s.get(qn('w:default')) in ('1', 'true')
+        if is_src_default:
+            if s_type in default_by_type and default_by_type[s_type] != sid:
+                cloned_s.attrib.pop(qn('w:default'), None)
+            else:
+                default_by_type[s_type] = sid
+        elif was_default_target:
+            cloned_s.set(qn('w:default'), '1')
+            default_by_type[s_type] = sid
+
+        for rPr in cloned_s.findall('.//' + qn('w:rPr')):
+            col = rPr.find(qn('w:color'))
+            if col is not None:
+                c_val = col.get(qn('w:val'), '').upper()
+                if c_val in BLUE_THEME_COLORS:
+                    col.set(qn('w:val'), '000000')
+                col.attrib.pop(qn('w:themeColor'), None)
+                col.attrib.pop(qn('w:themeShade'), None)
+                col.attrib.pop(qn('w:themeTint'), None)
+        dst_styles_el.append(cloned_s)
+        dst_styles_map[sid] = cloned_s
+        if type_name_key:
+            dst_by_type_name[type_name_key] = sid
+        appended_styles.append(cloned_s)
+
+    if style_id_remap:
+        style_ref_tags = {qn(f'w:{t}') for t in ('basedOn', 'next', 'link')}
+        for cloned_s in appended_styles:
+            for child in cloned_s:
+                if child.tag in style_ref_tags:
+                    ref_val = child.get(qn('w:val'))
+                    if ref_val in style_id_remap:
+                        child.set(qn('w:val'), style_id_remap[ref_val])
+
+    return style_id_remap
+
+
+def remap_element_style_ids(element, style_id_remap: Dict[str, str]) -> None:
+    """按 merge_styles_into_doc 返回的重映射表改写克隆元素内的样式引用。"""
+    if not style_id_remap:
+        return
+    ref_tags = {qn('w:pStyle'), qn('w:rStyle'), qn('w:tblStyle')}
+    for item in element.iter():
+        if item.tag in ref_tags:
+            val = item.get(qn('w:val'))
+            if val in style_id_remap:
+                item.set(qn('w:val'), style_id_remap[val])
+
+
+SECTPR_ORDER = [
+    'headerReference', 'footerReference', 'footnotePr', 'endnotePr', 'type',
+    'pgSz', 'pgMar', 'paperSrc', 'pgBorders', 'lnNumType', 'pgNumType',
+    'cols', 'formProt', 'vAlign', 'noEndnote', 'titlePg', 'textDirection',
+    'bidi', 'rtlGutter', 'docGrid', 'printerSettings', 'sectPrChange'
+]
 
 
 PPR_ORDER = [

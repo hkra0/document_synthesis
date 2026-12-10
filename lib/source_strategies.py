@@ -92,14 +92,26 @@ def _validate_explicit_node(node: Dict[str, Any], source_dir: Path, expected_lev
         if not isinstance(rules, list) or not rules:
             raise SourceStrategyError(f"内嵌目录节点 {node['title']} 必须包含非空 outline_rules。")
         for rule in rules:
-            if not isinstance(rule, dict) or not isinstance(rule.get("pattern"), str):
-                raise SourceStrategyError(f"内嵌目录节点 {node['title']} 的每条规则必须包含正则 pattern。")
+            if not isinstance(rule, dict):
+                raise SourceStrategyError(f"内嵌目录节点 {node['title']} 的每条规则必须是对象。")
+            has_pattern = isinstance(rule.get("pattern"), str) and bool(rule.get("pattern"))
+            has_styles = isinstance(rule.get("styles"), list) and bool(rule.get("styles"))
+            has_outline_levels = isinstance(rule.get("outline_levels"), list) and bool(rule.get("outline_levels"))
+            if not (has_pattern or has_styles or has_outline_levels):
+                raise SourceStrategyError(
+                    f"内嵌目录节点 {node['title']} 的每条规则必须包含正则 pattern、styles 或 outline_levels 之一。"
+                )
             if not isinstance(rule.get("level"), int) or rule["level"] < expected_level:
                 raise SourceStrategyError(f"内嵌目录节点 {node['title']} 的规则 level 不能小于 {expected_level}。")
-            try:
-                re.compile(rule["pattern"])
-            except re.error as exc:
-                raise SourceStrategyError(f"内嵌目录节点 {node['title']} 的 pattern 无效: {rule['pattern']}") from exc
+            if has_pattern:
+                try:
+                    re.compile(rule["pattern"])
+                except re.error as exc:
+                    raise SourceStrategyError(f"内嵌目录节点 {node['title']} 的 pattern 无效: {rule['pattern']}") from exc
+            if has_styles and not all(isinstance(s, str) and s.strip() for s in rule["styles"]):
+                raise SourceStrategyError(f"内嵌目录节点 {node['title']} 的 styles 必须是非空字符串数组。")
+            if has_outline_levels and not all(isinstance(lv, int) and 1 <= lv <= 9 for lv in rule["outline_levels"]):
+                raise SourceStrategyError(f"内嵌目录节点 {node['title']} 的 outline_levels 必须是 1..9 的整数数组。")
             replacements = rule.get("title_replacements", {})
             if not isinstance(replacements, dict) or not all(
                 isinstance(key, str) and isinstance(value, str) for key, value in replacements.items()
@@ -121,8 +133,53 @@ def _validate_explicit_node(node: Dict[str, Any], source_dir: Path, expected_lev
         raise SourceStrategyError(f"节点 {node['title']} 引用的文件不存在: {rel_file}")
 
 
+def _paragraph_effective_outline_level(paragraph, style_outline_map: Dict[str, int]) -> Optional[int]:
+    """返回段落 1-based 大纲级别（先查段落直接 pPr/outlineLvl，再回查样式继承定义）。"""
+    from docx.oxml.ns import qn
+
+    ppr = paragraph._p.find(qn("w:pPr"))
+    if ppr is not None:
+        ol = ppr.find(qn("w:outlineLvl"))
+        if ol is not None:
+            val = ol.get(qn("w:val"))
+            if val is not None and val.isdigit():
+                lv = int(val) + 1
+                return lv if 1 <= lv <= 9 else None
+        pstyle = ppr.find(qn("w:pStyle"))
+        if pstyle is not None:
+            sid = pstyle.get(qn("w:val"))
+            if sid in style_outline_map:
+                return style_outline_map[sid]
+    style_name = getattr(getattr(paragraph, "style", None), "name", "") or ""
+    m = re.match(r"^(?:Heading|标题)\s*(\d)$", style_name.strip(), flags=re.IGNORECASE)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def _build_style_outline_map(doc) -> Dict[str, int]:
+    from docx.oxml.ns import qn
+
+    out: Dict[str, int] = {}
+    try:
+        styles_el = doc.part.styles._element
+    except Exception:
+        return out
+    for st in styles_el.findall(qn("w:style")):
+        sid = st.get(qn("w:styleId"))
+        if not sid:
+            continue
+        ppr = st.find(qn("w:pPr"))
+        ol = ppr.find(qn("w:outlineLvl")) if ppr is not None else None
+        if ol is not None and (ol.get(qn("w:val")) or "").isdigit():
+            lv = int(ol.get(qn("w:val"))) + 1
+            if 1 <= lv <= 9:
+                out[sid] = lv
+    return out
+
+
 def _expand_docx_outline_nodes(nodes: List[Dict[str, Any]], source_dir: Path) -> None:
-    """将 DOCX 正文标题转成虚拟目录节点；正文仍只在渲染阶段复制一次。"""
+    """将 DOCX 正文标题转成虚拟目录节点；支持正则 pattern、样式名 styles 与大纲级别 outline_levels 过滤。"""
     from docx import Document
 
     for node in nodes:
@@ -133,23 +190,37 @@ def _expand_docx_outline_nodes(nodes: List[Dict[str, Any]], source_dir: Path) ->
             continue
 
         rules = node["outline_rules"]
+        doc = Document(str(source_dir / node["file"]))
+        style_outline_map = _build_style_outline_map(doc)
         virtual_children: List[Dict[str, Any]] = []
-        for paragraph in Document(str(source_dir / node["file"])).paragraphs:
+        for paragraph in doc.paragraphs:
             source_text = paragraph.text.strip()
             if not source_text:
                 continue
+            style_name = (getattr(getattr(paragraph, "style", None), "name", "") or "").strip()
+            eff_outline = _paragraph_effective_outline_level(paragraph, style_outline_map)
             for rule in rules:
-                if re.search(rule["pattern"], source_text):
-                    title = rule.get("title_replacements", {}).get(source_text, source_text)
-                    virtual_children.append({
-                        "level": rule["level"],
-                        "title": title,
-                        "toc_title": title,
-                        "type": "embedded_heading",
-                        "source_text": source_text,
-                    })
-                    break
-        if not virtual_children:
+                if rule.get("styles"):
+                    if not any(
+                        style_name.lower() == target.strip().lower()
+                        for target in rule["styles"]
+                    ):
+                        continue
+                if rule.get("outline_levels"):
+                    if eff_outline not in rule["outline_levels"]:
+                        continue
+                if rule.get("pattern") and not re.search(rule["pattern"], source_text):
+                    continue
+                title = rule.get("title_replacements", {}).get(source_text, source_text)
+                virtual_children.append({
+                    "level": rule["level"],
+                    "title": title,
+                    "toc_title": title,
+                    "type": "embedded_heading",
+                    "source_text": source_text,
+                })
+                break
+        if not virtual_children and not node.get("allow_empty", False):
             raise SourceStrategyError(
                 f"内嵌目录节点 {node['title']} 未在 {node['file']} 中匹配到任何标题。"
             )

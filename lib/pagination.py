@@ -100,8 +100,8 @@ def _inspection_script(docx_path, pdf_path, bookmark_names):
 def _normalise_pdf_label(line: str) -> str:
     """Strip common footer decoration while preserving Roman/letter case."""
     value = line.strip()
-    value = re.sub(r"^[\s\-–—·•|｜:：()\[\]{}]+", "", value)
-    value = re.sub(r"[\s\-–—·•|｜:：()\[\]{}]+$", "", value)
+    value = re.sub(r"^[\s\-–—－·•|｜:：()\[\]{}\u3000]+", "", value)
+    value = re.sub(r"[\s\-–—－·•|｜:：()\[\]{}\u3000]+$", "", value)
     return value.strip()
 
 

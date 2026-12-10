@@ -80,7 +80,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "value": { "type": "number", "minimum": 0 },
-                  "unit": { "type": "string", "enum": ["char", "pt", "mm"] }
+                  "unit": { "type": "string", "enum": ["char", "pt", "mm", "cm"] }
                 }
               },
               "hanging_indent": {
@@ -89,7 +89,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "value": { "type": "number", "minimum": 0 },
-                  "unit": { "type": "string", "enum": ["char", "pt", "mm"] }
+                  "unit": { "type": "string", "enum": ["char", "pt", "mm", "cm"] }
                 }
               },
               "left_indent": {
@@ -98,7 +98,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "value": { "type": "number" },
-                  "unit": { "type": "string", "enum": ["char", "pt", "mm"] }
+                  "unit": { "type": "string", "enum": ["char", "pt", "mm", "cm"] }
                 }
               },
               "right_indent": {
@@ -107,7 +107,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "value": { "type": "number" },
-                  "unit": { "type": "string", "enum": ["char", "pt", "mm"] }
+                  "unit": { "type": "string", "enum": ["char", "pt", "mm", "cm"] }
                 }
               },
               "space_before_pt": { "type": "number", "minimum": 0 },
@@ -149,10 +149,17 @@
       "additionalProperties": false,
       "properties": {
         "title": { "type": "string" },
+        "super_title": {
+          "oneOf": [
+            { "type": "string" },
+            { "type": "array", "items": { "type": "string" } }
+          ]
+        },
         "title_role": { "type": "string" },
         "max_level": { "type": "integer", "minimum": 1, "maximum": 9 },
         "leader": { "type": "string", "enum": ["dots", "hyphens", "underline", "none"] },
-        "page_number_gap_mm": { "type": "number", "minimum": 0 }
+        "page_number_gap_mm": { "type": "number", "minimum": 0 },
+        "right_indent_mm": { "type": "number", "minimum": 0 }
       }
     },
     "header": {
@@ -170,8 +177,8 @@
       "additionalProperties": false,
       "properties": {
         "mode": { "type": "string", "enum": ["managed", "none", "source"] },
-        "format": { "type": "string", "enum": ["number", "dash_number", "none"] },
-        "alignment": { "type": "string", "enum": ["left", "center", "right"] },
+        "format": { "type": "string", "enum": ["number", "dash_number", "em_dash_number", "none"] },
+        "alignment": { "type": "string", "enum": ["left", "center", "right", "mirror"] },
         "style": { "type": "string" }
       }
     },

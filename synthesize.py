@@ -608,7 +608,7 @@ def main() -> int:
                 )
                 report = analyze_project_sources(source_dir, config=config, nodes=plan["nodes"])
             except BuildError:
-                if not (source_dir.is_file() and source_dir.suffix.lower() == ".docx"):
+                if not ((source_dir.is_file() and source_dir.suffix.lower() == ".docx") or source_dir.is_dir()):
                     raise
                 report = analyze_project_sources(source_dir)
             print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else format_diagnostics_report(report))

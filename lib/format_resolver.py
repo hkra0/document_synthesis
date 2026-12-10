@@ -351,12 +351,22 @@ def resolve_format_package(
 
     # Toc
     raw_toc = merged_data.get("toc", {})
+    raw_super = raw_toc.get("super_title")
+    if isinstance(raw_super, str):
+        super_lines = tuple(line.strip() for line in raw_super.splitlines() if line.strip())
+    elif isinstance(raw_super, list):
+        super_lines = tuple(str(line).strip() for line in raw_super if str(line).strip())
+    else:
+        super_lines = ()
+    raw_right_indent = raw_toc.get("right_indent_mm")
     toc_spec = TocSpec(
         title=raw_toc.get("title", "目  录"),
         title_role=raw_toc.get("title_role", "toc.title"),
         max_level=int(raw_toc.get("max_level", 3)),
         leader=raw_toc.get("leader", "dots"),
         page_number_gap_mm=float(raw_toc.get("page_number_gap_mm", 5.0)),
+        super_title=super_lines,
+        right_indent_mm=float(raw_right_indent) if raw_right_indent is not None else None,
     )
     if not is_semantic_role(toc_spec.title_role):
         raise ConfigError(f"{FormatDiagnosticCode.ROLE_UNRESOLVED}: toc.title_role 不是已注册语义角色: {toc_spec.title_role}")

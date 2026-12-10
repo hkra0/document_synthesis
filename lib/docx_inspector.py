@@ -960,10 +960,17 @@ def inspect_docx(
     diagnostics: List[Diagnostic] = []
 
     # 2. 安全检查 ZIP 容器
+    if file_size == 0:
+        raise ConfigError(
+            f"DOCX 文件为空（0 字节占位文件，无法作为有效 Word 包读取）: {file_path.name} [路径: {file_path}]。"
+            "请补齐内容或在 manifest 的 ignore_nodes 中排除该文件。"
+        )
     try:
         zf = zipfile.ZipFile(file_path, "r")
     except (zipfile.BadZipFile, OSError) as exc:
-        raise ConfigError(f"无法以 ZIP 格式读取 DOCX 包: {exc}") from exc
+        raise ConfigError(
+            f"无法以 ZIP 格式读取 DOCX 包 ({file_path.name}): {exc} [路径: {file_path}]"
+        ) from exc
 
     with zf:
         infolist = zf.infolist()
@@ -1004,7 +1011,7 @@ def inspect_docx(
         theme_fonts = _parse_theme_fonts(theme_bytes)
 
         if "word/styles.xml" not in zf.namelist():
-            raise ConfigError("DOCX 包中缺少必需的 word/styles.xml 部件")
+            raise ConfigError(f"DOCX 包 ({file_path.name}) 中缺少必需的 word/styles.xml 部件")
         styles_bytes = zf.read("word/styles.xml")
         styles_map, doc_def_rPr, doc_def_pPr = _parse_styles_xml(styles_bytes, theme_fonts)
 

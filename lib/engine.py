@@ -21,6 +21,7 @@ from docx import Document
 from docx.shared import Pt, Cm
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
 from docx.enum.section import WD_SECTION_START, WD_ORIENT
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from .office import get_backend, OfficeBackendError
@@ -112,6 +113,9 @@ def _apply_target_page_policy(document: Document, config) -> None:
 
 def _add_heading_with_context(document, node, fonts, *, need_page_break=False, context=None):
     """R4 统一生成标题入口；旧版本调用仍保留在 legacy renderer 中。"""
+    from .composition import _next_bookmark_id
+
+    safe_bm_id = _next_bookmark_id(document)
     if context is not None and context.resolved_format is not None:
         from .style_applier import add_styled_heading
 
@@ -121,10 +125,12 @@ def _add_heading_with_context(document, node, fonts, *, need_page_break=False, c
             level=int(node.get("level") or 1),
             resolved_format=context.resolved_format,
             bookmark_name=node.get("bookmark_name"),
-            bookmark_id=node.get("bm_id"),
+            bookmark_id=safe_bm_id,
             need_page_break=need_page_break,
         )
-    return add_heading_paragraph(document, node, fonts, need_page_break=need_page_break)
+    safe_node = dict(node)
+    safe_node["bm_id"] = safe_bm_id
+    return add_heading_paragraph(document, safe_node, fonts, need_page_break=need_page_break)
 
 
 def _start_preserved_source_boundary(document, source_path: Optional[Path], context) -> None:
@@ -331,29 +337,39 @@ def render_tree_node_recursive(
         rel_file = node.get("file")
         fpath = _resolve_node_path(node, source_dir, resolved_files)
         _start_preserved_source_boundary(doc, fpath, context)
-        if node.get("add_heading_before_content", True):
+        show_parent_heading = node.get("add_heading_before_content", True)
+        if show_parent_heading:
             _add_heading_with_context(doc, node, fonts, need_page_break=need_page_break, context=context)
-        elif need_page_break:
-            # 根节点不显示标题时，仍让其正文在正确的新页开始。
-            anchor = doc.add_paragraph()
-            anchor.paragraph_format.page_break_before = True
         if fpath and fpath.exists():
             preceding_elements = set(doc.element.body)
             render_docx_file(
                 doc, fpath, exact_pages=exact_pages, fonts=fonts,
                 embedded_outline=node.get("children", []),
                 render_context=context,
-                suppress_first_page_break=True,
+                suppress_first_page_break=show_parent_heading,
+                strip_leading_toc=bool(node.get("strip_leading_toc", False)),
+                split_mixed_img_text=bool(node.get("split_mixed_img_text", False)),
+                landscape_rotation=str(node.get("landscape_rotation", "none")),
+                convert_anchors_to_inline=bool(node.get("convert_anchors_to_inline", False)),
             )
             doc._synth_source_rendered = True
-            if not node.get("add_heading_before_content", True):
-                from .composition import add_bookmark
+            if not show_parent_heading:
+                from .composition import add_bookmark, _next_bookmark_id
+                from .styles import PPR_ORDER, normalize_openxml_element_order
                 first_paragraph = next((p for element in doc.element.body if element not in preceding_elements
                                         for p in element.iter(qn("w:p"))
                                         if list(p.iter(qn("w:t"))) or list(p.iter(qn("w:drawing")))), None)
                 if first_paragraph is None:
                     raise BuildError(f"无法定位隐藏父标题的正文锚点: {node['title']}")
-                add_bookmark(first_paragraph, node["bookmark_name"], node["bm_id"])
+                if need_page_break:
+                    first_ppr = first_paragraph.get_or_add_pPr()
+                    pbb = first_ppr.find(qn("w:pageBreakBefore"))
+                    if pbb is None:
+                        pbb = OxmlElement("w:pageBreakBefore")
+                        first_ppr.append(pbb)
+                    pbb.attrib.pop(qn("w:val"), None)
+                    normalize_openxml_element_order(first_ppr, PPR_ORDER)
+                add_bookmark(first_paragraph, node["bookmark_name"], _next_bookmark_id(doc))
         elif rel_file:
             raise BuildError(f"找不到 Word 文件: {fpath}")
 
@@ -376,6 +392,10 @@ def render_tree_node_recursive(
                 fonts=fonts,
                 render_context=context,
                 suppress_first_page_break=True,
+                strip_leading_toc=bool(node.get("strip_leading_toc", False)),
+                split_mixed_img_text=bool(node.get("split_mixed_img_text", False)),
+                landscape_rotation=str(node.get("landscape_rotation", "none")),
+                convert_anchors_to_inline=bool(node.get("convert_anchors_to_inline", False)),
             )
             doc._synth_source_rendered = True
         elif rel_file:
@@ -463,16 +483,22 @@ def render_tree_node_recursive(
         if rel_file:
             img_path = _resolve_node_path(node, source_dir, resolved_files)
             if img_path and img_path.exists():
-                from PIL import Image as PILImage
+                from .renderers import (
+                    estimate_trailing_headings_height_cm,
+                    load_normalized_image_for_insertion,
+                )
+                landscape_rotation = str(node.get("landscape_rotation", "none"))
                 try:
-                    with PILImage.open(img_path) as pimg:
-                        pw, ph = pimg.size
-                        aspect = pw / max(1, ph)
+                    normalized_bytes, (pw, ph) = load_normalized_image_for_insertion(
+                        img_path,
+                        landscape_rotation=landscape_rotation,
+                    )
+                    aspect = pw / max(1, ph)
                 except Exception:
+                    normalized_bytes = None
                     aspect = 1.0
                 
                 # 动态扣减同页上方已堆叠标题高度，既防止多行标题把图片挤到下一页，又避免单行标题页图片过小
-                from .renderers import estimate_trailing_headings_height_cm
                 content_box = context.get_content_box() if context is not None else None
                 default_w_cm = content_box.content_width_cm if content_box is not None else 14.8
                 total_h_cm = content_box.content_height_cm if content_box is not None else 22.0
@@ -490,7 +516,8 @@ def render_tree_node_recursive(
                 p_img.paragraph_format.line_spacing_rule = WD_LINE_SPACING.SINGLE
                 p_img.paragraph_format.line_spacing = None
                 r = p_img.add_run()
-                r.add_picture(str(img_path), width=Cm(w_cm))
+                source_arg = io.BytesIO(normalized_bytes) if normalized_bytes is not None else str(img_path)
+                r.add_picture(source_arg, width=Cm(w_cm))
             else:
                 raise BuildError(f"找不到图片文件: {img_path}")
 
@@ -611,7 +638,7 @@ class UnifiedSynthesizer:
     @classmethod
     def render_body(cls, prepared: PreparedBuild, run_dir: Path) -> RenderedBody:
         """消费既有 PreparedBuild 渲染正文；不重新扫描、推导或载入 RoleMap。"""
-        from .composition import add_bookmark, normalize_body_sections
+        from .composition import add_bookmark, _next_bookmark_id, normalize_body_sections
         from .highlighted_docx import normalize_document_pagination
 
         try:
@@ -660,7 +687,7 @@ class UnifiedSynthesizer:
                             for item in paragraph.iter(qn("w:bookmarkStart"))
                         }
                         if assignment.bookmark_name and assignment.bookmark_name not in existing_bms:
-                            add_bookmark(paragraph, assignment.bookmark_name, len(nodes) + 1)
+                            add_bookmark(paragraph, assignment.bookmark_name, _next_bookmark_id(document))
                     nodes.append({
                         "idx": idx,
                         "level": assignment.level or 1,
