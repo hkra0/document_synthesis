@@ -353,9 +353,16 @@ def build_expected_delivery(prepared: Any, spec: Mapping[str, Any]) -> ExpectedD
                 source_order_index=source_order_index,
             )
             source_order_index += 1
+            # 与 style_applier.apply_roles (P1-4) 对齐：纯图正文段落不套用正文首行缩进与字号，
+            # 核验契约亦按源有效格式核对，避免把故意保护的居中图片判为 SynthBody 偏差。
+            is_pure_graphic_body = (
+                role == "body"
+                and not (block.visible_text or "").strip()
+                and "image" in (block.protected_objects or ())
+            )
             managed = (
                 ("paragraph", "run")
-                if assignment is not None and _node_is_restyled(prepared, assignment)
+                if assignment is not None and _node_is_restyled(prepared, assignment) and not is_pure_graphic_body
                 else ()
             )
             protected = ("semantic_objects", "inline_emphasis", "source_effective_style")

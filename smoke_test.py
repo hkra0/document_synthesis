@@ -51,16 +51,18 @@ def _source_docx_paths(source, nodes, cfg=None):
         # 可以位于子目录；必须与构建使用同一个解析函数，不能按“来源目录 + 文件名”拼接。
         from lib.source_strategies import resolve_docx_document_path
         return [resolve_docx_document_path(source, cfg)]
-    paths = set()
+    paths = []
+    seen = set()
     for node in nodes:
         if not node.get("file"):
             continue
         path = (source / node["file"]).resolve()
         if not path.is_file():
             raise ValueError(f"源文件不存在: {path}")
-        if path.suffix.lower() == ".docx":
-            paths.add(path)
-    return sorted(paths)
+        if path.suffix.lower() == ".docx" and path not in seen:
+            seen.add(path)
+            paths.append(path)
+    return paths
 
 
 def _normalized_text(text):

@@ -1,0 +1,2897 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>公文材料合成助手 · document_synthesis</title>
+  <style>
+    :root {
+      --bg: #f5f3ee;
+      --surface: #ffffff;
+      --surface-soft: #faf9f6;
+      --ink: #1d2430;
+      --muted: #525d6e;
+      --border: #e0dad0;
+      --border-strong: #c8c0b2;
+      --accent: #1d4e89;
+      --accent-hover: #153b68;
+      --accent-soft: #eaf1fa;
+      --ok: #0f6b47;
+      --ok-bg: #e8f6ef;
+      --ok-border: #a6dfc2;
+      --warn: #8f4f03;
+      --warn-bg: #fef6e7;
+      --warn-border: #f2cf8c;
+      --err: #b42318;
+      --err-bg: #fef2f2;
+      --err-border: #f4b4b0;
+      --radius: 12px;
+      --radius-sm: 8px;
+      --shadow: 0 2px 10px rgba(29, 36, 48, 0.05);
+      --focus: 0 0 0 3px rgba(29, 78, 137, 0.28);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      font-size: 16px;
+      color: var(--ink);
+      background: var(--bg);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", sans-serif;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+    }
+
+    button, input, select, textarea {
+      font: inherit;
+      color: inherit;
+    }
+
+    :focus-visible {
+      outline: 3px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .visually-hidden {
+      position: absolute;
+      clip-path: inset(50%);
+      overflow: hidden;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      border: 0;
+      white-space: nowrap;
+    }
+
+    /* Compact single-row top bar (< 10% viewport height) */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0.7rem 1.25rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+    }
+
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--accent);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 1rem;
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: 0.01em;
+    }
+
+    .brand-sub {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+
+    .env-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.35rem 0.75rem;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      cursor: pointer;
+    }
+
+    .env-pill.is-exact {
+      background: var(--ok-bg);
+      color: var(--ok);
+      border-color: var(--ok-border);
+    }
+
+    .env-pill.is-draft {
+      background: var(--warn-bg);
+      color: var(--warn);
+      border-color: var(--warn-border);
+    }
+
+    .env-pill.is-broken {
+      background: var(--err-bg);
+      color: var(--err);
+      border-color: var(--err-border);
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    /* Main container */
+    main {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 1.4rem 1.25rem 3.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.25rem;
+    }
+
+    /* Step progress strip */
+    .stepper {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .step-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.35rem 0.8rem;
+      border-radius: 999px;
+      font-size: 0.88rem;
+      color: var(--muted);
+      background: rgba(255, 255, 255, 0.7);
+      border: 1px solid var(--border);
+    }
+
+    .step-chip .num {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: var(--border);
+      color: var(--ink);
+      display: grid;
+      place-items: center;
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+
+    .step-chip.is-active {
+      background: var(--accent-soft);
+      border-color: #aac3e6;
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .step-chip.is-active .num {
+      background: var(--accent);
+      color: #fff;
+    }
+
+    .step-chip.is-done {
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+      color: var(--ok);
+    }
+
+    .step-chip.is-done .num {
+      background: var(--ok);
+      color: #fff;
+    }
+
+    /* Cards */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 1.35rem 1.5rem;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+      margin-bottom: 1rem;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .card-desc {
+      margin: 0.25rem 0 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45rem;
+      min-height: 42px;
+      padding: 0.55rem 1.05rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 0.93rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--surface-soft);
+      border-color: #9ba5b4;
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .btn-draft {
+      background: #b56506;
+      border-color: #9a5504;
+      color: #fff;
+    }
+
+    .btn-draft:hover:not(:disabled) {
+      background: #9a5504;
+      border-color: #7d4402;
+    }
+
+    .btn-ok {
+      background: var(--ok);
+      border-color: var(--ok);
+      color: #fff;
+    }
+
+    .btn-ok:hover:not(:disabled) {
+      background: #0b5638;
+      border-color: #0b5638;
+    }
+
+    .btn-sm {
+      min-height: 34px;
+      padding: 0.3rem 0.7rem;
+      font-size: 0.85rem;
+    }
+
+    .btn-lg {
+      min-height: 50px;
+      padding: 0.75rem 1.5rem;
+      font-size: 1.02rem;
+    }
+
+    .btn-icon {
+      min-height: 32px;
+      min-width: 32px;
+      padding: 0.2rem 0.45rem;
+      font-size: 0.85rem;
+    }
+
+    /* Callouts */
+    .callout {
+      border-radius: var(--radius-sm);
+      padding: 0.95rem 1.1rem;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      font-size: 0.92rem;
+    }
+
+    .callout.is-ok {
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+    }
+
+    .callout.is-warn {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+    }
+
+    .callout.is-err {
+      background: var(--err-bg);
+      border-color: var(--err-border);
+    }
+
+    .callout-title {
+      font-weight: 700;
+      margin: 0 0 0.25rem;
+      font-size: 0.98rem;
+    }
+
+    .callout.is-ok .callout-title { color: var(--ok); }
+    .callout.is-warn .callout-title { color: var(--warn); }
+    .callout.is-err .callout-title { color: var(--err); }
+
+    .callout p {
+      margin: 0.2rem 0;
+    }
+
+    .callout ol, .callout ul {
+      margin: 0.45rem 0 0.1rem;
+      padding-left: 1.35rem;
+    }
+
+    .callout li {
+      margin-bottom: 0.25rem;
+    }
+
+    /* Dropzone */
+    .dropzone {
+      border: 2px dashed #b9c4d4;
+      border-radius: var(--radius);
+      background: #fafbfe;
+      padding: 2rem 1.25rem;
+      text-align: center;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .dropzone.is-dragover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .dropzone-icon {
+      font-size: 2.2rem;
+      line-height: 1;
+      margin-bottom: 0.65rem;
+    }
+
+    .dropzone-headline {
+      margin: 0;
+      font-size: 1.12rem;
+      font-weight: 700;
+    }
+
+    .dropzone-sub {
+      margin: 0.35rem 0 1.1rem;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    .dropzone-actions {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+    }
+
+    .readonly-note {
+      margin-top: 1rem;
+      font-size: 0.84rem;
+      color: var(--ok);
+      font-weight: 500;
+    }
+
+    .quick-strip {
+      margin-top: 1.25rem;
+      padding-top: 1.1rem;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+    }
+
+    .quick-group-label {
+      font-size: 0.86rem;
+      font-weight: 700;
+      color: var(--muted);
+      margin-bottom: 0.4rem;
+    }
+
+    .chip-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+      gap: 0.65rem;
+    }
+
+    .source-chip {
+      text-align: left;
+      padding: 0.7rem 0.9rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface-soft);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .source-chip:hover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .source-chip-title {
+      font-weight: 700;
+      font-size: 0.93rem;
+      color: var(--ink);
+    }
+
+    .source-chip-sub {
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+
+    /* Step 2 workspace two-column layout */
+    .workspace-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr);
+      gap: 1.25rem;
+      align-items: start;
+    }
+
+    @media (max-width: 920px) {
+      .workspace-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .panel-box {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 1rem 1.1rem;
+      background: var(--surface-soft);
+    }
+
+    .panel-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .panel-title {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 700;
+    }
+
+    /* Material items list (reorder + exclude + inline rename) */
+    .item-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .item-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.55rem 0.65rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .item-row.is-excluded {
+      opacity: 0.55;
+      background: #f4f2ee;
+    }
+
+    .item-row.is-dragging {
+      opacity: 0.45;
+      border-style: dashed;
+      border-color: var(--accent);
+    }
+
+    .drag-handle {
+      cursor: grab;
+      color: var(--muted);
+      padding: 0 0.2rem;
+      user-select: none;
+      font-size: 1rem;
+    }
+
+    .item-check {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--accent);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .item-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+    }
+
+    .item-title-input {
+      width: 100%;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 0.25rem 0.45rem;
+      font-weight: 600;
+      font-size: 0.93rem;
+      background: transparent;
+    }
+
+    .item-title-input:hover {
+      border-color: var(--border);
+      background: var(--surface-soft);
+    }
+
+    .item-title-input:focus {
+      border-color: var(--accent);
+      background: var(--surface);
+      outline: none;
+      box-shadow: var(--focus);
+    }
+
+    .item-meta {
+      font-size: 0.78rem;
+      color: var(--muted);
+      padding-left: 0.45rem;
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.1rem 0.48rem;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 600;
+      background: #eceae4;
+      color: var(--ink);
+    }
+
+    .badge-accent {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .badge-ok {
+      background: var(--ok-bg);
+      color: var(--ok);
+    }
+
+    .badge-warn {
+      background: var(--warn-bg);
+      color: var(--warn);
+    }
+
+    .badge-err {
+      background: var(--err-bg);
+      color: var(--err);
+      border: 1px solid var(--err-border);
+    }
+
+    .item-row.is-broken {
+      border-color: var(--err-border);
+      background: #fff7f7;
+    }
+
+    .step1-collapsed {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.75rem 1.15rem;
+      background: var(--surface);
+      border: 1px solid var(--ok-border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+    }
+
+    .item-move {
+      display: flex;
+      gap: 0.2rem;
+      flex-shrink: 0;
+    }
+
+    /* Outline preview */
+    .outline-box {
+      margin-top: 0.9rem;
+      padding-top: 0.85rem;
+      border-top: 1px solid var(--border);
+    }
+
+    .outline-list {
+      list-style: none;
+      margin: 0.5rem 0 0;
+      padding: 0;
+      max-height: 290px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0.28rem;
+    }
+
+    .outline-entry {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.25rem 0.45rem;
+      border-radius: 6px;
+      font-size: 0.88rem;
+      background: var(--surface);
+      border: 1px solid #ede9e1;
+    }
+
+    .outline-entry.lvl-1 { font-weight: 700; }
+    .outline-entry.lvl-2 { margin-left: 1.1rem; }
+    .outline-entry.lvl-3 { margin-left: 2.2rem; font-size: 0.84rem; color: var(--muted); }
+
+    /* Form fields */
+    .form-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+    }
+
+    .field label {
+      font-weight: 600;
+      font-size: 0.9rem;
+    }
+
+    .field-hint {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    .field-error {
+      font-size: 0.82rem;
+      color: var(--err);
+      font-weight: 600;
+    }
+
+    input[type="text"], input[type="search"] {
+      width: 100%;
+      min-height: 42px;
+      padding: 0.5rem 0.75rem;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      font-size: 0.95rem;
+    }
+
+    input[aria-invalid="true"] {
+      border-color: var(--err);
+      background: #fff8f8;
+    }
+
+    fieldset {
+      border: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+    }
+
+    legend {
+      font-weight: 700;
+      font-size: 0.92rem;
+      margin-bottom: 0.35rem;
+      padding: 0;
+    }
+
+    .radio-card-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+    }
+
+    .radio-card {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.6rem;
+      padding: 0.65rem 0.8rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      cursor: pointer;
+    }
+
+    .radio-card:has(input:checked) {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .radio-card:has(input:disabled) {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .radio-card input {
+      margin-top: 0.25rem;
+      width: 17px;
+      height: 17px;
+      accent-color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .radio-card-title {
+      font-weight: 700;
+      font-size: 0.92rem;
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      flex-wrap: wrap;
+    }
+
+    .radio-card-desc {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-top: 0.15rem;
+    }
+
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      padding: 0.4rem 0;
+      cursor: pointer;
+    }
+
+    .check-row input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .two-col-inputs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.65rem;
+    }
+
+    @media (max-width: 560px) {
+      .two-col-inputs {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    /* Details disclosure */
+    details {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      padding: 0.6rem 0.85rem;
+    }
+
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 0.9rem;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+    }
+
+    summary::-webkit-details-marker {
+      display: none;
+    }
+
+    summary::before {
+      content: "▸";
+      display: inline-block;
+      transition: transform 0.15s ease;
+      color: var(--muted);
+    }
+
+    details[open] > summary::before {
+      transform: rotate(90deg);
+    }
+
+    .details-body {
+      margin-top: 0.75rem;
+      padding-top: 0.75rem;
+      border-top: 1px solid #ede9e1;
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+
+    /* Action bars / preflight alerts */
+    .preflight-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 0.6rem;
+      margin-bottom: 1rem;
+    }
+
+    .action-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      padding: 0.75rem 0.95rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--warn-border);
+      background: var(--warn-bg);
+      font-size: 0.9rem;
+    }
+
+    .action-banner.is-info {
+      border-color: #bfd3ec;
+      background: var(--accent-soft);
+    }
+
+    /* Progress bar */
+    .progress-wrap {
+      margin-top: 1rem;
+      padding: 1rem 1.15rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid #bfd3ec;
+      background: var(--accent-soft);
+    }
+
+    .progress-track {
+      height: 10px;
+      border-radius: 999px;
+      background: #d5e2f2;
+      overflow: hidden;
+      margin: 0.65rem 0 0.45rem;
+    }
+
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 999px;
+      transition: width 0.3s ease;
+      width: 10%;
+    }
+
+    /* Trust / Verdict card */
+    .verdict-card {
+      margin-top: 1.1rem;
+      border-radius: var(--radius);
+      padding: 1.25rem 1.35rem;
+      border: 2px solid var(--border);
+    }
+
+    .verdict-card.is-exact {
+      background: var(--ok-bg);
+      border-color: var(--ok);
+    }
+
+    .verdict-card.is-draft {
+      background: var(--warn-bg);
+      border-color: #c27803;
+    }
+
+    .verdict-card.is-error {
+      background: var(--err-bg);
+      border-color: var(--err);
+    }
+
+    .verdict-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.25rem 0.7rem;
+      border-radius: 999px;
+      font-size: 0.84rem;
+      font-weight: 700;
+      margin-bottom: 0.5rem;
+    }
+
+    .verdict-card.is-exact .verdict-badge { background: var(--ok); color: #fff; }
+    .verdict-card.is-draft .verdict-badge { background: #b56506; color: #fff; }
+    .verdict-card.is-error .verdict-badge { background: var(--err); color: #fff; }
+
+    .verdict-headline {
+      margin: 0 0 0.75rem;
+      font-size: 1.12rem;
+      font-weight: 700;
+    }
+
+    .check-list {
+      list-style: none;
+      margin: 0 0 0.85rem;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+    }
+
+    .check-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.5rem;
+      font-size: 0.92rem;
+      background: rgba(255, 255, 255, 0.72);
+      padding: 0.5rem 0.75rem;
+      border-radius: 8px;
+    }
+
+    .delivery-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.6rem;
+      margin: 1rem 0;
+    }
+
+    .delivery-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.8rem;
+      flex-wrap: wrap;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 0.8rem 1rem;
+    }
+
+    .delivery-name {
+      font-weight: 700;
+      font-size: 0.98rem;
+      word-break: break-all;
+    }
+
+    .delivery-meta {
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+
+    .delivery-actions {
+      display: flex;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    pre.log-box {
+      margin: 0;
+      padding: 0.8rem;
+      border-radius: var(--radius-sm);
+      background: #1b222c;
+      color: #e6edf5;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.8rem;
+      line-height: 1.5;
+      overflow-x: auto;
+      max-height: 280px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .inline-row {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+
+    .toast {
+      position: fixed;
+      right: 1.25rem;
+      bottom: 1.25rem;
+      z-index: 40;
+      max-width: 420px;
+      padding: 0.8rem 1rem;
+      border-radius: var(--radius-sm);
+      background: var(--ink);
+      color: #fff;
+      font-size: 0.9rem;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        transition: none !important;
+        animation: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">合</div>
+        <div>
+          <div class="brand-title">公文材料合成助手</div>
+          <div class="brand-sub">Word / PDF / 图片 / PPT 自动排版、生成目录与核验页码</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" id="env-pill" class="env-pill" aria-expanded="false" aria-controls="env-section">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="env-pill-text">正在检查运行环境...</span>
+        </button>
+        <button type="button" id="btn-refresh-env" class="btn btn-sm">重新检查环境</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Step progress indicator -->
+    <nav aria-label="操作步骤">
+      <ol class="stepper">
+        <li id="step-ind-1" class="step-chip is-active" aria-current="step"><span class="num">1</span> 放进材料</li>
+        <li id="step-ind-2" class="step-chip"><span class="num">2</span> 确认目录与设置</li>
+        <li id="step-ind-3" class="step-chip"><span class="num">3</span> 生成并拿到核验结果</li>
+      </ol>
+    </nav>
+
+    <!-- Environment status card (auto-shown when attention needed, collapsible when ready) -->
+    <section id="env-section" aria-live="polite" hidden></section>
+
+    <!-- Compact Step 1 summary bar (shown once materials are loaded so Step 2 sits right in view) -->
+    <section id="step-1-summary" class="step1-collapsed" aria-label="已载入材料" hidden>
+      <div class="inline-row">
+        <span class="badge badge-ok">✓ 第 1 步已就绪</span>
+        <strong id="step-1-summary-name"></strong>
+        <span id="step-1-summary-meta" class="field-hint"></span>
+      </div>
+      <div class="inline-row">
+        <button type="button" id="btn-summary-append" class="btn btn-sm">追加文件</button>
+        <button type="button" id="btn-summary-change" class="btn btn-sm">更换材料 / 切换示例</button>
+      </div>
+    </section>
+
+    <!-- STEP 1: Put in materials -->
+    <section id="step-1" class="card" aria-labelledby="step-1-heading">
+      <div class="card-header">
+        <div>
+          <h1 id="step-1-heading" class="card-title">第 1 步：放进要合并的材料</h1>
+          <p class="card-desc">直接把材料文件夹、多份文件或压缩包拖进虚线框即可；也可以一键先试内置示例。</p>
+        </div>
+        <button type="button" id="btn-cancel-change-source" class="btn btn-sm" hidden>返回当前材料</button>
+      </div>
+
+      <div id="dropzone" class="dropzone" role="region" aria-label="材料拖放区">
+        <div class="dropzone-icon" aria-hidden="true">📂</div>
+        <p class="dropzone-headline">把文件夹或材料文件拖到这里</p>
+        <p class="dropzone-sub">支持 Word（.docx / .doc）、PDF、图片（.jpg / .png）、PPT（.pptx）以及 .zip 压缩包</p>
+        <div class="dropzone-actions">
+          <button type="button" id="btn-pick-folder-browser" class="btn btn-primary">选择整个文件夹</button>
+          <button type="button" id="btn-pick-files" class="btn">选择多个文件</button>
+          <button type="button" id="btn-pick-native" class="btn">指向本机大文件夹（不复制）</button>
+        </div>
+        <input type="file" id="input-folder" class="visually-hidden" webkitdirectory multiple>
+        <input type="file" id="input-files" class="visually-hidden" multiple accept=".docx,.doc,.pdf,.pptx,.ppt,.jpg,.jpeg,.png,.zip">
+        <div id="upload-status" class="field-hint" style="margin-top: 0.75rem;" role="status" aria-live="polite"></div>
+        <div class="readonly-note">🔒 你的原始材料全程只读，绝不会被修改或删除。</div>
+      </div>
+
+      <div style="margin-top: 0.85rem;">
+        <details id="local-path-details">
+          <summary>或者直接粘贴本机文件夹 / Word 文件路径（适合几百 MB 的大目录，免上传复制）</summary>
+          <div class="details-body">
+            <form id="local-path-form" class="inline-row">
+              <label for="local-path-input" class="visually-hidden">本机文件夹或文件路径</label>
+              <input type="text" id="local-path-input" name="path" placeholder="例如：把文件夹拖到终端复制的路径，或输入完整目录路径" style="flex: 1; min-width: 260px;" autocomplete="off" spellcheck="false">
+              <button type="submit" class="btn btn-primary">读取该目录</button>
+            </form>
+          </div>
+        </details>
+      </div>
+
+      <div id="quick-sources" class="quick-strip">
+        <div>
+          <div class="quick-group-label">首次使用？先用内置示例一键体验全流程</div>
+          <div id="demo-chips" class="chip-grid"></div>
+        </div>
+        <div id="local-projects-wrap" hidden>
+          <div class="quick-group-label">或直接打开本机 input/ 目录下已有的材料项目</div>
+          <div id="local-project-chips" class="chip-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 2: Confirm outline & settings -->
+    <section id="step-2" class="card" aria-labelledby="step-2-heading" hidden>
+      <div class="card-header">
+        <div>
+          <h2 id="step-2-heading" class="card-title">第 2 步：确认目录与排版设置</h2>
+          <p id="step-2-subtitle" class="card-desc"></p>
+        </div>
+      </div>
+      <input type="file" id="input-append-files" class="visually-hidden" multiple accept=".docx,.doc,.pdf,.pptx,.ppt,.jpg,.jpeg,.png,.zip">
+
+      <!-- Smart preflight notices (ZIP / loose images / single DOCX / diagnostics) -->
+      <div id="preflight-stack" class="preflight-stack" aria-live="polite"></div>
+
+      <!-- Plan-level friendly error (if any) -->
+      <div id="plan-error-box" style="margin-bottom: 1rem;" hidden></div>
+
+      <div class="workspace-grid">
+        <!-- Left column: Interactive material order + Real engine TOC preview -->
+        <div class="panel-box">
+          <div class="panel-title-row">
+            <h3 class="panel-title">材料顺序与目录预览</h3>
+            <div class="inline-row">
+              <span id="plan-stats-badge" class="badge badge-accent"></span>
+              <button type="button" id="btn-reset-order" class="btn btn-sm" hidden>恢复默认顺序</button>
+            </div>
+          </div>
+
+          <div id="single-docx-mode-box" class="callout" style="margin-bottom: 0.75rem;" hidden>
+            <div class="callout-title">检测到你放入的是单篇 Word 文档</div>
+            <p id="single-docx-hint" style="margin-bottom: 0.5rem;"></p>
+            <div class="radio-card-list">
+              <label class="radio-card">
+                <input type="radio" name="single_docx_mode" value="docx_document">
+                <div>
+                  <div class="radio-card-title">提取这篇文档内部的各级标题生成目录</div>
+                  <div class="radio-card-desc">适合毕业论文、长篇汇报、年度总结等本身有章节标题的文档。</div>
+                </div>
+              </label>
+              <label class="radio-card">
+                <input type="radio" name="single_docx_mode" value="folder_item">
+                <div>
+                  <div class="radio-card-title">把整篇文档作为目录中的一章</div>
+                  <div class="radio-card-desc">当文档本身没有设 Word 标题样式时，用文件名作为目录条目，再补加封面与页码。</div>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <div id="explicit-tree-note" class="callout" style="margin-bottom: 0.75rem;" hidden>
+            <div class="callout-title">当前沿用项目自带的目录编排</div>
+            <p style="margin: 0;">已按项目内置配置读取章节标题与层次结构。如需自行拖拽调序、排除文件或改章节名，可在右侧把排版风格切换为“公文标准版式”或“通用简洁版式”。</p>
+          </div>
+
+          <div id="top-items-wrap" hidden>
+            <p class="field-hint" style="margin: 0 0 0.55rem;">可勾选是否纳入、直接点击改写目录标题，或用 ↑ / ↓ 与拖拽调整先后顺序（修改后下方预览立即刷新）。</p>
+            <ul id="top-items-list" class="item-list"></ul>
+          </div>
+
+          <div class="outline-box">
+            <div class="panel-title-row" style="margin-bottom: 0.3rem;">
+              <strong style="font-size: 0.92rem;">最终目录预览（引擎只读扫描结果）</strong>
+              <span id="delivery-files-preview" class="field-hint"></span>
+            </div>
+            <ul id="outline-list" class="outline-list"></ul>
+          </div>
+        </div>
+
+        <!-- Right column: Essential plain-language settings -->
+        <form id="settings-form" class="panel-box form-stack" novalidate>
+          <div class="field">
+            <label for="project-name-input">文档名称（同时用于保存文件名与默认封面标题）</label>
+            <input type="text" id="project-name-input" name="project_name" required maxlength="80" autocomplete="off">
+            <span id="project-name-error" class="field-error" role="alert" hidden></span>
+          </div>
+
+          <fieldset>
+            <legend>排版风格</legend>
+            <div id="style-radio-list" class="radio-card-list"></div>
+          </fieldset>
+
+          <fieldset>
+            <legend>封面与目录</legend>
+            <label class="check-row">
+              <input type="checkbox" id="opt-include-cover" checked>
+              <span><strong>生成封面</strong>（放在文档最前面，不显示页码）</span>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="opt-include-toc" checked>
+              <span><strong>生成自动目录</strong>（带跳转书签与页码，正文从第 1 页开始编页）</span>
+            </label>
+
+            <details id="cover-details" style="margin-top: 0.35rem;">
+              <summary>自定义封面文字或上传单位封面模板（可选）</summary>
+              <div class="details-body">
+                <div class="field">
+                  <label for="cover-main-title">封面主标题</label>
+                  <input type="text" id="cover-main-title" placeholder="留空则默认使用上面的文档名称">
+                </div>
+                <div class="two-col-inputs">
+                  <div class="field">
+                    <label for="cover-header-title">顶部项目/抬头（可选）</label>
+                    <input type="text" id="cover-header-title" placeholder="如：XX学院2026年度考核">
+                  </div>
+                  <div class="field">
+                    <label for="cover-sub-title">副标题（可选）</label>
+                    <input type="text" id="cover-sub-title" placeholder="如：支撑材料汇编">
+                  </div>
+                </div>
+                <div class="two-col-inputs">
+                  <div class="field">
+                    <label for="cover-author">编制单位 / 作者（可选）</label>
+                    <input type="text" id="cover-author" placeholder="如：教务处">
+                  </div>
+                  <div class="field">
+                    <label for="cover-date">落款日期（可选）</label>
+                    <input type="text" id="cover-date" placeholder="如：2026年12月">
+                  </div>
+                </div>
+                <div class="field">
+                  <label>自定义封面模板（.docx，可选）</label>
+                  <div class="inline-row">
+                    <button type="button" id="btn-upload-cover" class="btn btn-sm">上传封面模板 (.docx)</button>
+                    <button type="button" id="btn-clear-cover" class="btn btn-sm" hidden>改回内置封面</button>
+                    <span id="cover-template-status" class="field-hint">当前使用默认封面</span>
+                  </div>
+                  <input type="file" id="input-cover-template" class="visually-hidden" accept=".docx">
+                </div>
+              </div>
+            </details>
+          </fieldset>
+
+          <fieldset>
+            <legend>输出方式</legend>
+            <div class="radio-card-list">
+              <label class="radio-card">
+                <input type="radio" name="delivery_mode" value="complete" checked>
+                <div>
+                  <div class="radio-card-title">合并为一份完整文档 <span class="badge badge-ok">推荐</span></div>
+                  <div class="radio-card-desc">封面、目录、正文都在同一份 .docx 里，电子提交和整本打印最省心。</div>
+                </div>
+              </label>
+              <label class="radio-card">
+                <input type="radio" name="delivery_mode" value="split">
+                <div>
+                  <div class="radio-card-title">拆分为两份打印文档</div>
+                  <div class="radio-card-desc">拆成《封面+目录》与《目录+正文》两份，目录页码自动引用正文真实页码。</div>
+                </div>
+              </label>
+            </div>
+          </fieldset>
+
+          <div id="font-panel"></div>
+        </form>
+      </div>
+    </section>
+
+    <!-- STEP 3: Generate & Verify -->
+    <section id="step-3" class="card" aria-labelledby="step-3-heading" hidden>
+      <div class="card-header">
+        <div>
+          <h2 id="step-3-heading" class="card-title">第 3 步：生成文档并自动核验</h2>
+          <p class="card-desc">生成完成后会自动核对文字完整性与目录页码，绝不把未核验的结果当成最终版。</p>
+        </div>
+      </div>
+
+      <div id="build-mode-banner" style="margin-bottom: 0.9rem;"></div>
+
+      <div class="inline-row" style="justify-content: space-between;">
+        <button type="button" id="btn-build" class="btn btn-primary btn-lg">开始生成并核验文档</button>
+        <div class="inline-row">
+          <a id="link-download-manifest" class="btn btn-sm" href="#" download="manifest.json" hidden>导出配置清单 (manifest.json)</a>
+        </div>
+      </div>
+
+      <div style="margin-top: 0.85rem;">
+        <details>
+          <summary>高级选项：自定义保存位置（默认保存在工作台输出目录，不会覆盖你的原始材料）</summary>
+          <div class="details-body">
+            <div class="field">
+              <label for="output-dir-input">保存文件夹路径（留空则自动保存）</label>
+              <div class="inline-row">
+                <input type="text" id="output-dir-input" placeholder="留空表示自动保存到本工具 output 目录" style="flex: 1; min-width: 220px;" autocomplete="off" spellcheck="false">
+                <button type="button" id="btn-pick-output-dir" class="btn btn-sm">选择保存目录</button>
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <!-- Live progress panel -->
+      <div id="progress-panel" class="progress-wrap" role="status" aria-live="polite" hidden>
+        <div style="font-weight: 700;" id="progress-stage-text">正在准备生成...</div>
+        <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+        <div id="progress-hint" class="field-hint">正在处理中，请稍候；如果 Word 弹出文件夹访问授权（Grant File Access），请点击允许。</div>
+      </div>
+
+      <!-- Result & Honest Trust Verdict -->
+      <div id="result-area" aria-live="polite" hidden></div>
+    </section>
+
+    <!-- Compact Help & FAQ Accordion -->
+    <section class="card" aria-labelledby="help-heading">
+      <h2 id="help-heading" class="card-title" style="margin-bottom: 0.75rem; font-size: 1rem;">常见问题与安全说明</h2>
+      <div style="display: flex; flex-direction: column; gap: 0.5rem;">
+        <details>
+          <summary>精确模式和草稿模式有什么区别？为什么必须区分？</summary>
+          <div class="details-body">
+            <p style="margin: 0;"><strong>精确模式（绿色徽章）：</strong>本工具会调用你电脑上的 Microsoft Word 实际排版每一页，读取每个标题的真实页码回填到目录，并逐页检查是否存在空白页、孤行或单标题页。</p>
+            <p style="margin: 0;"><strong>草稿模式（琥珀色徽章）：</strong>当电脑没有安装 Microsoft Word 或未授予控制权限时，工具仍可完成合并与排版，但文件后缀会标为 <code>_draft.docx</code>，目录页码显示为 <code>?</code>。在 Word 中打开并等排版完成后全选按 <strong>F9</strong>，页码即可自动填入。工具绝不会把草稿冒充为精确核验版。</p>
+          </div>
+        </details>
+        <details>
+          <summary>电脑提示缺少“仿宋_GB2312 / 方正小标宋简体”字体怎么办？</summary>
+          <div class="details-body">
+            <p style="margin: 0;">这些公文字体属于商业授权字体，本工具严格遵守版权规范，<strong>不附带、也不替用户从不明网站下载字体</strong>。你可以：</p>
+            <ol style="margin: 0; padding-left: 1.3rem;">
+              <li>在步骤 2 直接勾选<strong>“改用本机相近字体替代”</strong>（自动用系统自带的仿宋、楷体、宋体替代缺失字体）；</li>
+              <li>或直接选择<strong>“通用简洁版式（免商业字体）”</strong>；</li>
+              <li>如需严格公文字体，请向学校/单位信息化部门索取正版授权字体包安装。</li>
+            </ol>
+          </div>
+        </details>
+        <details>
+          <summary>我的材料会上传到网上吗？会弄乱我原来的文件夹吗？</summary>
+          <div class="details-body">
+            <p style="margin: 0;"><strong>不会上传到网络，也不会改动原文件。</strong>本工作台完全运行在你自己的电脑本机（<code>127.0.0.1</code>），离线即可使用；原始输入目录严格只读，任何转换、解压和排版都在独立工作区完成，核验通过前不会替换已有成品。</p>
+          </div>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script>
+    (() => {
+      const WORKBENCH_TOKEN = "__WORKBENCH_TOKEN__";
+
+      const state = {
+        env: null,
+        sources: null,
+        session: null,
+        job: null,
+        pollTimer: null,
+        dragSourceRel: null,
+        options: {
+          project_name: "",
+          style_preset: "official",
+          include_cover: true,
+          include_toc: true,
+          delivery_mode: "complete",
+          customize_delivery: false,
+          customize_cover: false,
+          single_docx_mode: "auto",
+          use_font_fallbacks: false,
+          allow_draft: true,
+          output_dir: "",
+          tree_order: [],
+          ignore_nodes: [],
+          title_overrides: {},
+          cover: {
+            header_title: "",
+            sub_title: "",
+            main_title: "",
+            author: "",
+            date: ""
+          }
+        }
+      };
+
+      const $ = (id) => document.getElementById(id);
+
+      function el(tag, attrs = {}, children = []) {
+        const node = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v === null || v === undefined || v === false) continue;
+          if (k === "className") node.className = v;
+          else if (k === "text") node.textContent = String(v);
+          else if (k === "checked") node.checked = Boolean(v);
+          else if (k === "disabled") node.disabled = Boolean(v);
+          else if (k === "value") node.value = String(v);
+          else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
+          else node.setAttribute(k, String(v));
+        }
+        for (const child of (Array.isArray(children) ? children : [children])) {
+          if (child === null || child === undefined || child === false) continue;
+          node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+        }
+        return node;
+      }
+
+      let toastTimer = null;
+      function showToast(msg) {
+        const box = $("toast");
+        box.textContent = msg;
+        box.hidden = false;
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { box.hidden = true; }, 3800);
+      }
+
+      function formatBytes(bytes) {
+        if (!Number.isFinite(bytes) || bytes < 0) return "";
+        if (bytes < 1024) return `${bytes} B`;
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+        return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+      }
+
+      function partLabel(part) {
+        return { cover: "封面", toc: "目录", body: "正文" }[part] || part;
+      }
+
+      async function apiGet(url) {
+        const resp = await fetch(url, { headers: { "Accept": "application/json" } });
+        const data = await resp.json();
+        if (!resp.ok) throw data.error || { title: "请求失败", summary: `状态码 ${resp.status}` };
+        return data;
+      }
+
+      async function apiPost(url, body = {}) {
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Workbench-Token": WORKBENCH_TOKEN
+          },
+          body: JSON.stringify(body)
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw data.error || { title: "操作失败", summary: `状态码 ${resp.status}` };
+        return data;
+      }
+
+      async function apiPostBinary(url, blob, extraHeaders = {}) {
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-Workbench-Token": WORKBENCH_TOKEN,
+            ...extraHeaders
+          },
+          body: blob
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw data.error || { title: "文件上传失败", summary: `状态码 ${resp.status}` };
+        return data;
+      }
+
+      function renderGuidanceCard(guidance, extraClass = "") {
+        const sev = guidance.severity === "ok" ? "is-ok" : (guidance.severity === "warning" ? "is-warn" : "is-err");
+        const children = [
+          el("div", { className: "callout-title", text: guidance.title || "提示" }),
+          guidance.summary ? el("p", { text: guidance.summary }) : null
+        ];
+        if (Array.isArray(guidance.steps) && guidance.steps.length) {
+          children.push(el("ol", {}, guidance.steps.map((s) => el("li", { text: s }))));
+        }
+        if (guidance.raw_detail) {
+          children.push(
+            el("details", { style: "margin-top: 0.6rem;" }, [
+              el("summary", { text: "查看原始技术信息" }),
+              el("div", { className: "details-body" }, [
+                el("pre", { className: "log-box", text: guidance.raw_detail })
+              ])
+            ])
+          );
+        }
+        return el("div", { className: `callout ${sev} ${extraClass}`.trim() }, children);
+      }
+
+      function updateStepper() {
+        const s1 = $("step-ind-1");
+        const s2 = $("step-ind-2");
+        const s3 = $("step-ind-3");
+        [s1, s2, s3].forEach((n) => {
+          n.classList.remove("is-active", "is-done");
+          n.removeAttribute("aria-current");
+        });
+        if (!state.session) {
+          s1.classList.add("is-active");
+          s1.setAttribute("aria-current", "step");
+        } else if (state.job && (state.job.status === "running" || state.job.status === "succeeded" || state.job.status === "failed")) {
+          s1.classList.add("is-done");
+          s2.classList.add("is-done");
+          s3.classList.add(state.job.status === "succeeded" ? "is-done" : "is-active");
+          s3.setAttribute("aria-current", "step");
+        } else {
+          s1.classList.add("is-done");
+          s2.classList.add("is-active");
+          s2.setAttribute("aria-current", "step");
+        }
+      }
+
+      /* ---------------- Environment check ---------------- */
+      async function loadEnvironment(refresh = false) {
+        const pill = $("env-pill");
+        const pillText = $("env-pill-text");
+        const refreshBtn = $("btn-refresh-env");
+        pill.className = "env-pill";
+        pillText.textContent = refresh ? "正在重新检查环境..." : "正在检查运行环境...";
+        refreshBtn.disabled = true;
+        try {
+          const env = await apiGet(`/api/environment?refresh=${refresh ? "1" : "0"}`);
+          state.env = env;
+          renderEnvironment();
+          renderBuildArea();
+          if (refresh) showToast("环境检查已更新");
+        } catch (err) {
+          pill.className = "env-pill is-broken";
+          pillText.textContent = "环境检查异常";
+        } finally {
+          refreshBtn.disabled = false;
+        }
+      }
+
+      function renderEnvironment(forceOpen = false) {
+        const env = state.env;
+        if (!env) return;
+        const pill = $("env-pill");
+        const pillText = $("env-pill-text");
+        const section = $("env-section");
+        section.innerHTML = "";
+
+        if (env.mode === "exact") {
+          pill.className = "env-pill is-exact";
+          pillText.textContent = "Microsoft Word 已就绪（精确模式）";
+        } else if (env.mode === "draft_only") {
+          pill.className = "env-pill is-draft";
+          pillText.textContent = "草稿模式（未连接 Word）";
+        } else {
+          pill.className = "env-pill is-broken";
+          pillText.textContent = "环境缺少必要组件";
+        }
+
+        const shouldShow = forceOpen || env.mode !== "exact";
+        section.hidden = !shouldShow;
+        pill.setAttribute("aria-expanded", String(shouldShow));
+
+        if (!shouldShow) return;
+
+        const box = renderGuidanceCard(env.office_guidance);
+        const metaRow = el("div", { className: "inline-row", style: "margin-top: 0.7rem; justify-content: space-between;" }, [
+          el("span", {
+            className: "field-hint",
+            text: `检查时间 ${env.checked_at} · Python ${env.python_version} · 后端 ${env.office.backend}（doctor 退出码 ${env.doctor_exit_code}）`
+          }),
+          env.mode === "exact"
+            ? el("button", {
+                type: "button",
+                className: "btn btn-sm",
+                text: "收起环境信息",
+                onclick: () => { section.hidden = true; pill.setAttribute("aria-expanded", "false"); }
+              })
+            : null
+        ]);
+        box.appendChild(metaRow);
+        section.appendChild(box);
+      }
+
+      /* ---------------- Quick sources ---------------- */
+      async function loadSources() {
+        try {
+          const data = await apiGet("/api/sources");
+          state.sources = data;
+          const demoGrid = $("demo-chips");
+          demoGrid.innerHTML = "";
+          for (const d of (data.demos || [])) {
+            demoGrid.appendChild(
+              el("button", {
+                type: "button",
+                className: "source-chip",
+                onclick: () => openDemo(d.id)
+              }, [
+                el("span", { className: "source-chip-title", text: d.name }),
+                el("span", { className: "source-chip-sub", text: d.subtitle })
+              ])
+            );
+          }
+
+          const localProjects = data.local_projects || [];
+          $("local-projects-wrap").hidden = localProjects.length === 0;
+          const localGrid = $("local-project-chips");
+          localGrid.innerHTML = "";
+          for (const proj of localProjects) {
+            localGrid.appendChild(
+              el("button", {
+                type: "button",
+                className: "source-chip",
+                onclick: () => openLocalPath(proj.source_path)
+              }, [
+                el("span", { className: "source-chip-title", text: proj.name }),
+                el("span", {
+                  className: "source-chip-sub",
+                  text: `${proj.kind === "docx" ? "单份 Word" : `${proj.file_count} 个文件`}${proj.has_manifest ? " · 含项目配置" : ""}`
+                })
+              ])
+            );
+          }
+        } catch (err) {
+          // Non-fatal
+        }
+      }
+
+      /* ---------------- Session loading & uploading ---------------- */
+      function resetOptionsForNewSession(session) {
+        const effCover = session.effective_cover || {};
+        state.options = {
+          project_name: session.default_project_name || "材料汇编",
+          style_preset: session.has_base_manifest ? "project_default" : "official",
+          include_cover: session.default_include_cover !== undefined ? Boolean(session.default_include_cover) : true,
+          include_toc: session.default_include_toc !== undefined ? Boolean(session.default_include_toc) : true,
+          delivery_mode: session.default_delivery_mode || "complete",
+          customize_delivery: false,
+          customize_cover: false,
+          single_docx_mode: session.is_single_docx_mode ? "docx_document" : "folder_item",
+          use_font_fallbacks: false,
+          allow_draft: true,
+          output_dir: "",
+          tree_order: [],
+          ignore_nodes: [],
+          title_overrides: {},
+          cover: {
+            header_title: effCover.header_title || "",
+            sub_title: effCover.sub_title || "",
+            main_title: effCover.main_title || session.default_project_name || "",
+            author: effCover.author || "",
+            date: effCover.date || ""
+          }
+        };
+        state.job = null;
+        $("result-area").hidden = true;
+        $("progress-panel").hidden = true;
+      }
+
+      function applySession(session, isNew = false) {
+        state.session = session;
+        if (isNew) resetOptionsForNewSession(session);
+        $("step-1").hidden = true;
+        $("step-1-summary").hidden = false;
+        $("step-1-summary-name").textContent = session.label;
+        $("step-1-summary-meta").textContent = session.is_staged_copy
+          ? "已放入独立工作区（原文件只读未动）"
+          : "直接只读读取本机路径";
+        $("step-2").hidden = false;
+        $("step-3").hidden = false;
+        renderStep2();
+        renderBuildArea();
+        updateStepper();
+        if (isNew) {
+          $("step-2-heading").setAttribute("tabindex", "-1");
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+      }
+
+      async function openDemo(demoId) {
+        $("upload-status").textContent = "正在加载内置示例...";
+        try {
+          const session = await apiPost("/api/sessions/demo", { demo_id: demoId });
+          $("upload-status").textContent = "";
+          applySession(session, true);
+          showToast(`已加载示例：${session.label}`);
+        } catch (err) {
+          $("upload-status").textContent = "";
+          showPlanError(err);
+        }
+      }
+
+      async function openLocalPath(pathText) {
+        $("upload-status").textContent = "正在扫描本地目录（只读）...";
+        try {
+          const session = await apiPost("/api/sessions/local", { path: pathText });
+          $("upload-status").textContent = "";
+          applySession(session, true);
+          showToast(`已读取：${session.label}`);
+        } catch (err) {
+          $("upload-status").textContent = "";
+          showToast(err.summary || err.title || "读取目录失败");
+          $("step-2").hidden = false;
+          showPlanError(err);
+        }
+      }
+
+      async function uploadFileEntries(entries, append = false) {
+        if (!entries.length) {
+          showToast("没有检测到可上传的文件。");
+          return;
+        }
+        const statusEl = $("upload-status");
+        statusEl.textContent = `正在放入 0 / ${entries.length} 个文件（原文件保持只读）...`;
+        try {
+          const init = await apiPost("/api/sessions/upload-init", {
+            label: append ? undefined : inferLabelFromEntries(entries),
+            session_id: append && state.session ? state.session.session_id : undefined
+          });
+          const sid = init.session_id;
+          let uploaded = 0;
+          for (const entry of entries) {
+            uploaded += 1;
+            statusEl.textContent = `正在放入 ${uploaded} / ${entries.length}：${entry.relPath}`;
+            await apiPostBinary(`/api/sessions/${sid}/upload-file`, entry.file, {
+              "X-File-Path": encodeURIComponent(entry.relPath)
+            });
+          }
+          statusEl.textContent = "正在分析目录结构与文档质量...";
+          const session = await apiPost(`/api/sessions/${sid}/upload-finalize`, {});
+          statusEl.textContent = "";
+          applySession(session, !append);
+          if (append) await refreshPlan();
+          showToast(append ? `已追加 ${entries.length} 个文件` : `已载入 ${entries.length} 个文件`);
+        } catch (err) {
+          statusEl.textContent = "";
+          showToast(err.summary || err.title || "上传材料失败");
+        }
+      }
+
+      function inferLabelFromEntries(entries) {
+        const tops = new Set();
+        for (const e of entries) {
+          const parts = e.relPath.replace(/\\/g, "/").split("/").filter(Boolean);
+          if (parts.length >= 2) tops.add(parts[0]);
+        }
+        if (tops.size === 1) return [...tops][0];
+        if (entries.length === 1) return entries[0].file.name.replace(/\.[^.]+$/, "");
+        return "材料汇编";
+      }
+
+      async function collectDroppedFiles(dataTransfer) {
+        const items = Array.from(dataTransfer.items || []);
+        const results = [];
+
+        async function walkEntry(entry, prefix = "") {
+          if (!entry) return;
+          if (entry.isFile) {
+            await new Promise((resolve) => {
+              entry.file((file) => {
+                results.push({ relPath: prefix ? `${prefix}/${file.name}` : file.name, file });
+                resolve();
+              }, () => resolve());
+            });
+          } else if (entry.isDirectory) {
+            const reader = entry.createReader();
+            const readAll = () => new Promise((resolve) => {
+              const all = [];
+              const nextBatch = () => {
+                reader.readEntries((batch) => {
+                  if (!batch.length) resolve(all);
+                  else { all.push(...batch); nextBatch(); }
+                }, () => resolve(all));
+              };
+              nextBatch();
+            });
+            const children = await readAll();
+            const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+            for (const child of children) {
+              await walkEntry(child, nextPrefix);
+            }
+          }
+        }
+
+        const hasEntryApi = items.some((it) => typeof it.webkitGetAsEntry === "function");
+        if (hasEntryApi) {
+          for (const it of items) {
+            const entry = it.webkitGetAsEntry();
+            if (entry) await walkEntry(entry, "");
+          }
+          if (results.length) return results;
+        }
+        return Array.from(dataTransfer.files || []).map((f) => ({
+          relPath: f.webkitRelativePath || f.name,
+          file: f
+        }));
+      }
+
+      /* ---------------- Live Plan refresh ---------------- */
+      let planSeq = 0;
+      async function refreshPlan() {
+        if (!state.session) return;
+        const seq = ++planSeq;
+        try {
+          const updated = await apiPost(`/api/sessions/${state.session.session_id}/inspect`, {
+            options: state.options
+          });
+          if (seq !== planSeq) return;
+          state.session = updated;
+          renderStep2();
+          renderBuildArea();
+        } catch (err) {
+          if (seq !== planSeq) return;
+          showPlanError(err);
+        }
+      }
+
+      function showPlanError(err) {
+        const box = $("plan-error-box");
+        box.innerHTML = "";
+        box.appendChild(renderGuidanceCard(err || { title: "预览失败", summary: "请检查输入材料。" }));
+        box.hidden = false;
+      }
+
+      /* ---------------- Render Step 2 ---------------- */
+      function renderStep2() {
+        const s = state.session;
+        if (!s) return;
+
+        $("step-2-subtitle").textContent =
+          `当前材料：${s.label}（${s.is_staged_copy ? "已复制到独立工作区，原文件只读未动" : "直接只读读取本机目录"}）`;
+
+        // Preflight notices
+        const stack = $("preflight-stack");
+        stack.innerHTML = "";
+
+        // 1. ZIP archives
+        if (s.intake && s.intake.archives && s.intake.archives.length > 0) {
+          const names = s.intake.archives.map((a) => a.archive).join("、");
+          stack.appendChild(
+            el("div", { className: "action-banner" }, [
+              el("div", {}, [
+                el("strong", { text: `发现 ${s.intake.archives.length} 个 ZIP 压缩包：` }),
+                el("span", { text: `${names}。压缩包里的文件需要先解压才能合并进文档。` })
+              ]),
+              el("button", {
+                type: "button",
+                className: "btn btn-primary btn-sm",
+                text: "一键安全解压（自动修中文乱码）",
+                onclick: async () => {
+                  try {
+                    const res = await apiPost(`/api/sessions/${s.session_id}/unpack-zips`, { options: state.options });
+                    state.session = res.session;
+                    renderStep2();
+                    renderBuildArea();
+                    showToast(res.message);
+                  } catch (err) {
+                    showPlanError(err);
+                  }
+                }
+              })
+            ])
+          );
+        }
+
+        // 2. Multi-image folders
+        if (s.intake && s.intake.multi_image_folders && s.intake.multi_image_folders.length > 0) {
+          for (const folder of s.intake.multi_image_folders) {
+            const label = folder.folder === "." ? "材料根目录" : folder.folder;
+            stack.appendChild(
+              el("div", { className: "action-banner is-info" }, [
+                el("div", {}, [
+                  el("strong", { text: `发现散页图片组（${label}，共 ${folder.count} 张）：` }),
+                  el("span", { text: "可一键合成为单册 PDF（自动按拍照方向转正，并自动跳过纯白页）。" })
+                ]),
+                el("button", {
+                  type: "button",
+                  className: "btn btn-sm",
+                  text: "一键合成为 PDF",
+                  onclick: async () => {
+                    try {
+                      const res = await apiPost(`/api/sessions/${s.session_id}/merge-images`, {
+                        folder: folder.folder,
+                        options: state.options
+                      });
+                      state.session = res.session;
+                      renderStep2();
+                      renderBuildArea();
+                      showToast(res.message);
+                    } catch (err) {
+                      showPlanError(err);
+                    }
+                  }
+                })
+              ])
+            );
+          }
+        }
+
+        // 3. EXIF / blank image / conversion alerts
+        const infoNotes = [];
+        if (s.intake && s.intake.exif_rotated_count > 0) {
+          infoNotes.push(`检测到 ${s.intake.exif_rotated_count} 张带旋转方向标记的手机照片，排版时会自动转正。`);
+        }
+        if (s.intake && s.intake.blank_images && s.intake.blank_images.length > 0) {
+          infoNotes.push(`检测到 ${s.intake.blank_images.length} 张疑似纯白空白图片（${s.intake.blank_images.slice(0, 3).join("、")}），建议取消勾选排除。`);
+        }
+        for (const alert of (s.conversion_alerts || [])) infoNotes.push(alert);
+        if (s.counts && s.counts.pptx_count > 0 && state.env && state.env.office && state.env.office.powerpoint_available === false) {
+          infoNotes.push("提醒：当前电脑未检测到 Microsoft PowerPoint，.pptx 无法自动转换，建议先手动导出同名 .pdf 放入材料中。");
+        }
+        for (const w of (s.warnings || [])) infoNotes.push(w);
+
+        if (infoNotes.length) {
+          stack.appendChild(
+            el("div", { className: "callout is-warn" }, [
+              el("div", { className: "callout-title", text: "材料预检提醒" }),
+              el("ul", {}, infoNotes.map((t) => el("li", { text: t })))
+            ])
+          );
+        }
+
+        // 4. Source DOCX diagnostics (collapsible, plain Chinese)
+        if (s.diagnostics && s.diagnostics.length > 0) {
+          const warnCount = s.diagnostics.filter((d) => d.severity === "warning").length;
+          stack.appendChild(
+            el("details", {}, [
+              el("summary", {
+                text: `源 Word 文档质量提醒：发现 ${s.diagnostics.length} 项建议复核${warnCount ? `（含 ${warnCount} 项重要提醒）` : ""}，点击展开`
+              }),
+              el("div", { className: "details-body" }, s.diagnostics.map((d) =>
+                el("div", { className: `callout ${d.severity === "warning" ? "is-warn" : ""}` }, [
+                  el("div", { className: "callout-title", text: d.title }),
+                  el("p", { text: d.summary }),
+                  el("p", { className: "field-hint", text: `建议：${d.action}` })
+                ])
+              ))
+            ])
+          );
+        }
+
+        // Plan error box (with 1-click quick fixes when applicable)
+        const errBox = $("plan-error-box");
+        errBox.innerHTML = "";
+        if (s.plan_error) {
+          const card = renderGuidanceCard(s.plan_error);
+          const quickActionRow = el("div", { className: "inline-row", style: "margin-top: 0.7rem;" });
+          let hasQuickAction = false;
+
+          // 1-click exclude broken/0-byte docx file(s)
+          const culprit = s.plan_error.culprit_file || "";
+          const brokenRels = (s.broken_files || []).map((b) => b.rel).filter((rel) => !state.options.ignore_nodes.includes(rel));
+          if (culprit && s.top_items) {
+            const matched = s.top_items.find((it) => it.rel === culprit || it.rel.endsWith("/" + culprit));
+            if (matched && !brokenRels.includes(matched.rel) && matched.included) brokenRels.push(matched.rel);
+          }
+          if (s.plan_error.category === "corrupt_docx" && brokenRels.length > 0) {
+            hasQuickAction = true;
+            quickActionRow.appendChild(
+              el("button", {
+                type: "button",
+                className: "btn btn-primary btn-sm",
+                text: brokenRels.length === 1
+                  ? `一键排除问题文件（${brokenRels[0]}）`
+                  : `一键排除这 ${brokenRels.length} 个问题文件`,
+                onclick: () => {
+                  const set = new Set(state.options.ignore_nodes);
+                  brokenRels.forEach((rel) => set.add(rel));
+                  state.options.ignore_nodes = [...set];
+                  refreshPlan();
+                  showToast("已排除问题文件，原文件未被删除");
+                }
+              })
+            );
+          }
+
+          // 1-click disable TOC or wrap as folder_item for heading-less single DOCX
+          if (s.plan_error.category === "no_headings_for_toc") {
+            hasQuickAction = true;
+            quickActionRow.appendChild(
+              el("button", {
+                type: "button",
+                className: "btn btn-primary btn-sm",
+                text: "改用“整篇文档作为一章”（保留目录）",
+                onclick: () => {
+                  state.options.single_docx_mode = "folder_item";
+                  refreshPlan();
+                  showToast("已切换为整篇文档作为一章");
+                }
+              })
+            );
+            quickActionRow.appendChild(
+              el("button", {
+                type: "button",
+                className: "btn btn-sm",
+                text: "取消勾选“生成自动目录”",
+                onclick: () => {
+                  state.options.include_toc = false;
+                  state.options.customize_delivery = true;
+                  refreshPlan();
+                  showToast("已关闭自动目录");
+                }
+              })
+            );
+          }
+
+          if (hasQuickAction) card.appendChild(quickActionRow);
+          errBox.appendChild(card);
+          errBox.hidden = false;
+        } else {
+          errBox.hidden = true;
+        }
+
+        // Single DOCX mode selector
+        const singleBox = $("single-docx-mode-box");
+        if (s.is_single_docx_candidate && !s.has_base_manifest) {
+          singleBox.hidden = false;
+          $("single-docx-hint").textContent = s.single_docx_headings > 0
+            ? `已在这篇文档中自动识别出 ${s.single_docx_headings} 个内部章节标题，默认按“提取文内标题生成目录”处理。`
+            : "这篇文档没有 Word 标题样式（0 个内部标题），已自动按“整篇文档作为目录中的一章”处理，可以直接生成封面、目录与页码。";
+          const curMode = state.options.single_docx_mode === "auto"
+            ? (s.is_single_docx_mode ? "docx_document" : "folder_item")
+            : state.options.single_docx_mode;
+          singleBox.querySelectorAll('input[name="single_docx_mode"]').forEach((inp) => {
+            inp.checked = inp.value === curMode;
+          });
+        } else {
+          singleBox.hidden = true;
+        }
+
+        // Top items interactive list
+        const topWrap = $("top-items-wrap");
+        const topList = $("top-items-list");
+        const explicitNote = $("explicit-tree-note");
+        const resetBtn = $("btn-reset-order");
+        const hasCustom = state.options.tree_order.length > 0 ||
+          state.options.ignore_nodes.length > 0 ||
+          Object.keys(state.options.title_overrides).length > 0;
+        const isExplicitProject = s.strategy === "explicit_tree" && state.options.style_preset === "project_default";
+        explicitNote.hidden = !isExplicitProject;
+        resetBtn.hidden = !hasCustom || isExplicitProject;
+
+        if (s.top_items && s.top_items.length > 0 && !s.is_single_docx_mode && !isExplicitProject) {
+          topWrap.hidden = false;
+          topList.innerHTML = "";
+          s.top_items.forEach((item, idx) => {
+            const titleInput = el("input", {
+              type: "text",
+              className: "item-title-input",
+              value: item.title,
+              "aria-label": `章节标题：${item.rel}`
+            });
+            const commitTitle = () => {
+              const nextVal = titleInput.value.trim();
+              if (!nextVal || nextVal === item.default_title) {
+                delete state.options.title_overrides[item.rel];
+              } else {
+                state.options.title_overrides[item.rel] = nextVal;
+              }
+              refreshPlan();
+            };
+            titleInput.addEventListener("blur", commitTitle);
+            titleInput.addEventListener("keydown", (e) => {
+              if (e.key === "Enter" && !e.isComposing) {
+                e.preventDefault();
+                titleInput.blur();
+              }
+            });
+
+            const row = el("li", {
+              className: `item-row${item.included ? "" : " is-excluded"}${item.broken && item.included ? " is-broken" : ""}`,
+              draggable: "true",
+              "data-rel": item.rel
+            }, [
+              el("span", { className: "drag-handle", text: "⋮⋮", title: "拖动调整顺序", "aria-hidden": "true" }),
+              el("input", {
+                type: "checkbox",
+                className: "item-check",
+                checked: item.included,
+                "aria-label": `包含 ${item.rel}`,
+                onchange: (e) => {
+                  const set = new Set(state.options.ignore_nodes);
+                  if (e.target.checked) set.delete(item.rel);
+                  else set.add(item.rel);
+                  state.options.ignore_nodes = [...set];
+                  refreshPlan();
+                }
+              }),
+              el("div", { className: "item-main" }, [
+                titleInput,
+                el("div", { className: "item-meta" }, [
+                  el("span", { className: "badge", text: item.type_label }),
+                  item.broken ? el("span", { className: "badge badge-err", text: item.broken_reason || "文件异常" }) : null,
+                  el("span", { text: item.rel }),
+                  item.child_count > 0 ? el("span", { text: `含 ${item.child_count} 项子材料` }) : null
+                ])
+              ]),
+              el("div", { className: "item-move" }, [
+                el("button", {
+                  type: "button",
+                  className: "btn btn-icon",
+                  text: "↑",
+                  title: "上移",
+                  "aria-label": `上移 ${item.rel}`,
+                  disabled: idx === 0,
+                  onclick: () => moveTopItem(idx, idx - 1)
+                }),
+                el("button", {
+                  type: "button",
+                  className: "btn btn-icon",
+                  text: "↓",
+                  title: "下移",
+                  "aria-label": `下移 ${item.rel}`,
+                  disabled: idx === s.top_items.length - 1,
+                  onclick: () => moveTopItem(idx, idx + 1)
+                })
+              ])
+            ]);
+
+            row.addEventListener("dragstart", (e) => {
+              state.dragSourceRel = item.rel;
+              row.classList.add("is-dragging");
+              e.dataTransfer.effectAllowed = "move";
+            });
+            row.addEventListener("dragend", () => {
+              state.dragSourceRel = null;
+              row.classList.remove("is-dragging");
+            });
+            row.addEventListener("dragover", (e) => {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+            });
+            row.addEventListener("drop", (e) => {
+              e.preventDefault();
+              if (!state.dragSourceRel || state.dragSourceRel === item.rel) return;
+              const order = s.top_items.map((x) => x.rel);
+              const fromIdx = order.indexOf(state.dragSourceRel);
+              const toIdx = order.indexOf(item.rel);
+              if (fromIdx >= 0 && toIdx >= 0) moveTopItem(fromIdx, toIdx);
+            });
+
+            topList.appendChild(row);
+          });
+        } else {
+          topWrap.hidden = true;
+        }
+
+        // Outline preview
+        const outlineList = $("outline-list");
+        outlineList.innerHTML = "";
+        const nodes = s.outline || [];
+        $("plan-stats-badge").textContent = s.can_build
+          ? `共 ${nodes.length} 条目录节点`
+          : "配置待调整";
+
+        const docs = s.documents || [];
+        const isDraftEnv = state.env && state.env.mode === "draft_only";
+        $("delivery-files-preview").textContent = docs.length
+          ? "将生成：" + docs.map((d) => isDraftEnv ? d.filename.replace(/\.docx$/i, "_draft.docx") : d.filename).join("、")
+          : "";
+
+        if (!nodes.length) {
+          outlineList.appendChild(el("li", { className: "field-hint", text: "暂无目录条目（可勾选材料或查看上方提醒）。" }));
+        } else {
+          for (const node of nodes) {
+            const lvl = Math.min(3, Math.max(1, node.level || 1));
+            outlineList.appendChild(
+              el("li", { className: `outline-entry lvl-${lvl}` }, [
+                el("span", { text: node.title || "(未命名)" }),
+                el("span", { className: "badge", text: node.type_label })
+              ])
+            );
+          }
+        }
+
+        // Right settings form sync
+        const nameInput = $("project-name-input");
+        if (document.activeElement !== nameInput) {
+          nameInput.value = state.options.project_name || s.default_project_name || "";
+        }
+
+        renderStyleRadios(s);
+        $("opt-include-cover").checked = Boolean(state.options.include_cover);
+        $("opt-include-toc").checked = Boolean(state.options.include_toc);
+        document.querySelectorAll('input[name="delivery_mode"]').forEach((inp) => {
+          inp.checked = inp.value === state.options.delivery_mode;
+        });
+
+        // Cover fields
+        const effCov = s.effective_cover || {};
+        if (document.activeElement !== $("cover-main-title")) $("cover-main-title").value = state.options.cover.main_title || effCov.main_title || "";
+        if (document.activeElement !== $("cover-header-title")) $("cover-header-title").value = state.options.cover.header_title || "";
+        if (document.activeElement !== $("cover-sub-title")) $("cover-sub-title").value = state.options.cover.sub_title || "";
+        if (document.activeElement !== $("cover-author")) $("cover-author").value = state.options.cover.author || "";
+        if (document.activeElement !== $("cover-date")) $("cover-date").value = state.options.cover.date || "";
+
+        if (s.custom_cover_name) {
+          $("cover-template-status").textContent = `已选自定义模板：${s.custom_cover_name}`;
+          $("btn-clear-cover").hidden = false;
+        } else if (effCov.template_name && state.options.style_preset === "project_default") {
+          $("cover-template-status").textContent = `使用项目自带封面模板：${effCov.template_name}`;
+          $("btn-clear-cover").hidden = true;
+        } else {
+          $("cover-template-status").textContent = "当前使用内置标准封面";
+          $("btn-clear-cover").hidden = true;
+        }
+
+        renderFontPanel(s);
+
+        // Manifest download link
+        const manifestLink = $("link-download-manifest");
+        if (s.manifest_ready) {
+          manifestLink.href = `/api/sessions/${s.session_id}/manifest`;
+          manifestLink.hidden = false;
+        } else {
+          manifestLink.hidden = true;
+        }
+      }
+
+      function moveTopItem(fromIdx, toIdx) {
+        if (!state.session || !state.session.top_items) return;
+        const order = state.session.top_items.map((item) => item.rel);
+        if (fromIdx < 0 || toIdx < 0 || fromIdx >= order.length || toIdx >= order.length) return;
+        const [moved] = order.splice(fromIdx, 1);
+        order.splice(toIdx, 0, moved);
+        state.options.tree_order = order;
+        refreshPlan();
+      }
+
+      function renderStyleRadios(s) {
+        const container = $("style-radio-list");
+        container.innerHTML = "";
+        const presets = [];
+        if (s.has_base_manifest) {
+          presets.push({
+            id: "project_default",
+            name: "沿用项目原配置",
+            badge: "推荐",
+            description: "保持该项目自带的封面模板、标题层级与字体设置，最贴合原有编排。",
+            disabled: false
+          });
+        }
+        for (const p of (state.sources?.style_presets || [])) {
+          const disabled = !p.supports_all_sources && !s.has_docx_content;
+          presets.push({
+            ...p,
+            disabled,
+            description: disabled ? "当前材料不含 Word 文档（仅 PDF/图片），暂不适用学术重排，请选上方版式。" : p.description
+          });
+        }
+
+        for (const p of presets) {
+          const radio = el("input", {
+            type: "radio",
+            name: "style_preset",
+            value: p.id,
+            checked: state.options.style_preset === p.id,
+            disabled: p.disabled,
+            onchange: () => {
+              state.options.style_preset = p.id;
+              refreshPlan();
+            }
+          });
+          container.appendChild(
+            el("label", { className: "radio-card" }, [
+              radio,
+              el("div", {}, [
+                el("div", { className: "radio-card-title" }, [
+                  p.name,
+                  p.badge ? el("span", { className: "badge badge-accent", text: p.badge }) : null
+                ]),
+                el("div", { className: "radio-card-desc", text: p.description })
+              ])
+            ])
+          );
+        }
+      }
+
+      function renderFontPanel(s) {
+        const panel = $("font-panel");
+        panel.innerHTML = "";
+        const fonts = s.fonts || {};
+        if (!Array.isArray(fonts.fonts) || fonts.fonts.length === 0) {
+          return;
+        }
+        const missing = fonts.missing_fonts || [];
+        const subs = fonts.substitutions || [];
+
+        if (!missing.length && !subs.length) {
+          panel.appendChild(
+            el("div", { className: "callout is-ok" }, [
+              el("div", { className: "callout-title", text: "✓ 排版所需字体均已安装" }),
+              el("p", { text: "当前电脑具备本版式所需的全部字体，分页效果稳定。" })
+            ])
+          );
+          return;
+        }
+
+        const box = el("div", { className: "callout is-warn" });
+        if (subs.length > 0 && !missing.length) {
+          const pairs = subs.map((x) => `${x.requested} → ${x.used}`).join("、");
+          box.appendChild(el("div", { className: "callout-title", text: "已开启本机相近字体替代" }));
+          box.appendChild(el("p", { text: `将自动把缺失字体替换为：${pairs}。` }));
+        } else {
+          box.appendChild(el("div", { className: "callout-title", text: `本机缺少 ${missing.length} 种字体：${missing.join("、")}` }));
+          box.appendChild(el("p", { text: "公文商业字体本工具不附带分发。如果不开启替代，Word 打开时会自行替换并可能导致页码变化。" }));
+        }
+
+        if (fonts.can_enable_fallback || state.options.use_font_fallbacks) {
+          const previewText = (fonts.fallback_preview || [])
+            .filter((x) => x.fallback)
+            .map((x) => `${x.requested} → ${x.fallback}`)
+            .join("、");
+          const cb = el("input", {
+            type: "checkbox",
+            id: "opt-font-fallbacks",
+            checked: Boolean(state.options.use_font_fallbacks),
+            onchange: (e) => {
+              state.options.use_font_fallbacks = e.target.checked;
+              refreshPlan();
+            }
+          });
+          box.appendChild(
+            el("label", { className: "check-row", style: "margin-top: 0.35rem;" }, [
+              cb,
+              el("span", { text: `改用本机自带相近字体替代${previewText ? `（${previewText}）` : ""}` })
+            ])
+          );
+        } else if (missing.length) {
+          box.appendChild(el("p", {
+            className: "field-hint",
+            text: "提示：也可以在上方把排版风格切换为“通用简洁版式（免商业字体）”，即可全部使用系统自带字体。"
+          }));
+        }
+        panel.appendChild(box);
+      }
+
+      /* ---------------- Step 3: Build & Verify ---------------- */
+      function renderBuildArea() {
+        const banner = $("build-mode-banner");
+        const btn = $("btn-build");
+        banner.innerHTML = "";
+        const env = state.env;
+        const s = state.session;
+        const isRunning = state.job && (state.job.status === "queued" || state.job.status === "running");
+
+        if (!env) {
+          btn.disabled = true;
+          btn.textContent = "正在等待环境检查...";
+          return;
+        }
+
+        if (env.mode === "exact") {
+          btn.className = "btn btn-primary btn-lg";
+          btn.textContent = isRunning ? "正在生成并核验中..." : "开始生成并核验文档（Word 精确模式）";
+          banner.appendChild(
+            el("div", { className: "callout is-ok" }, [
+              el("div", { className: "callout-title", text: "将执行精确模式：本机 Microsoft Word 实时排版 + 自动交付核验" }),
+              el("p", { text: "合并后自动通过 Word 测量每一条目录的真实页码，并自动核对文字无遗漏、无空白页与孤行。" })
+            ])
+          );
+          btn.disabled = isRunning || !s || !s.can_build;
+        } else if (env.mode === "draft_only") {
+          btn.className = "btn btn-draft btn-lg";
+          btn.textContent = isRunning ? "正在生成草稿中..." : "生成草稿文档（目录页码需打开后按 F9 更新）";
+          const splitNote = state.options.delivery_mode === "split"
+            ? " 注意：拆分模式下的独立《封面+目录》无法通过 F9 跨文件更新页码，建议草稿模式优先选“合并为一份完整文档”。"
+            : "";
+          banner.appendChild(
+            el("div", { className: "callout is-warn" }, [
+              el("div", { className: "callout-title", text: "当前为草稿模式（本机未连接 Microsoft Word）" }),
+              el("p", { text: `将生成文件名带 _draft 的草稿（不覆盖已有精确版），正文排版照常完成，目录页码显示为“?”。${splitNote}` })
+            ])
+          );
+          btn.disabled = isRunning || !s || !s.can_build;
+        } else {
+          btn.className = "btn btn-primary btn-lg";
+          btn.textContent = "请先补齐运行环境依赖";
+          btn.disabled = true;
+          banner.appendChild(
+            el("div", { className: "callout is-err" }, [
+              el("div", { className: "callout-title", text: "缺少必要的 Python 依赖组件，暂时无法构建" }),
+              el("p", { text: "请重新双击启动脚本自动安装依赖，或在终端执行 pip install -r requirements.txt 后刷新页面。" })
+            ])
+          );
+        }
+      }
+
+      async function startBuild() {
+        if (!state.session || !state.env) return;
+        const nameInput = $("project-name-input");
+        const nameErr = $("project-name-error");
+        const nameVal = nameInput.value.trim();
+        if (!nameVal) {
+          nameInput.setAttribute("aria-invalid", "true");
+          nameErr.textContent = "请先填写文档名称（将作为保存文件名）。";
+          nameErr.hidden = false;
+          nameInput.focus();
+          return;
+        }
+        nameInput.removeAttribute("aria-invalid");
+        nameErr.hidden = true;
+        state.options.project_name = nameVal;
+        state.options.output_dir = $("output-dir-input").value.trim();
+        state.options.allow_draft = state.env.mode !== "exact";
+
+        $("result-area").hidden = true;
+        $("progress-panel").hidden = false;
+        $("progress-stage-text").textContent = "正在提交构建任务...";
+        $("progress-fill").style.width = "10%";
+        $("progress-hint").textContent = state.env.mode === "exact"
+          ? "精确模式会调用本机 Microsoft Word 进行排版与页码测量，通常需要 10～60 秒；若屏幕弹出 Grant File Access 请点击允许。"
+          : "正在合并材料并生成草稿文档，同时执行结构与正文完整度核验...";
+
+        try {
+          const job = await apiPost(`/api/sessions/${state.session.session_id}/build`, {
+            options: state.options
+          });
+          state.job = job;
+          renderBuildArea();
+          updateStepper();
+          pollJob(job.job_id);
+        } catch (err) {
+          $("progress-panel").hidden = true;
+          renderBuildFailure(err);
+        }
+      }
+
+      function pollJob(jobId) {
+        if (state.pollTimer) clearInterval(state.pollTimer);
+        const tick = async () => {
+          try {
+            const job = await apiGet(`/api/jobs/${jobId}`);
+            state.job = job;
+            $("progress-stage-text").textContent = job.stage_label || "正在处理...";
+            $("progress-fill").style.width = `${Math.max(10, Math.min(100, job.progress || 15))}%`;
+            if (job.status === "succeeded" || job.status === "failed") {
+              clearInterval(state.pollTimer);
+              state.pollTimer = null;
+              $("progress-panel").hidden = true;
+              renderBuildArea();
+              updateStepper();
+              renderJobResult(job);
+            }
+          } catch (err) {
+            clearInterval(state.pollTimer);
+            state.pollTimer = null;
+            $("progress-panel").hidden = true;
+            renderBuildFailure(err);
+          }
+        };
+        tick();
+        state.pollTimer = setInterval(tick, 900);
+      }
+
+      function renderBuildFailure(err) {
+        const area = $("result-area");
+        area.innerHTML = "";
+        area.appendChild(renderGuidanceCard(err || { title: "构建失败", summary: "未能完成文档生成。" }));
+        area.hidden = false;
+        area.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+
+      function renderJobResult(job) {
+        const area = $("result-area");
+        area.innerHTML = "";
+
+        if (job.status === "failed" && !job.verdict) {
+          const card = el("div", { className: "verdict-card is-error" }, [
+            el("span", { className: "verdict-badge", text: "未发布 · 原材料与旧成品安全未改" }),
+            el("h3", { className: "verdict-headline", text: job.error?.title || "本次生成未能完成" }),
+            el("p", { text: job.error?.summary || "请查看下方提示排查后重试。" }),
+            job.error?.steps?.length ? el("ol", {}, job.error.steps.map((s) => el("li", { text: s }))) : null
+          ]);
+          appendTechDetails(card, job);
+          area.appendChild(card);
+          area.hidden = false;
+          area.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          return;
+        }
+
+        const v = job.verdict;
+        const cardClass = v.level === "exact" ? "is-exact" : (v.level === "draft" ? "is-draft" : "is-error");
+        const card = el("div", { className: `verdict-card ${cardClass}` }, [
+          el("span", { className: "verdict-badge", text: v.badge }),
+          el("h3", { className: "verdict-headline", text: v.headline })
+        ]);
+
+        if (v.checks && v.checks.length) {
+          card.appendChild(
+            el("ul", { className: "check-list" }, v.checks.map((c) =>
+              el("li", {}, [
+                el("span", { text: c.passed ? "✅" : "⚠️", "aria-hidden": "true" }),
+                el("div", {}, [
+                  el("strong", { text: `${c.label}：` }),
+                  el("span", { text: c.detail })
+                ])
+              ])
+            ))
+          );
+        }
+
+        // Deliverable files list
+        if (job.deliveries && job.deliveries.length) {
+          const list = el("div", { className: "delivery-list" });
+          for (const d of job.deliveries) {
+            list.appendChild(
+              el("div", { className: "delivery-item" }, [
+                el("div", {}, [
+                  el("div", { className: "delivery-name", text: d.filename }),
+                  el("div", {
+                    className: "delivery-meta",
+                    text: `包含：${(d.parts || []).map(partLabel).join(" + ")} · 大小：${formatBytes(d.size_bytes)}`
+                  })
+                ]),
+                el("div", { className: "delivery-actions" }, [
+                  el("a", {
+                    className: v.level === "exact" ? "btn btn-ok" : (v.level === "draft" ? "btn btn-primary" : "btn"),
+                    href: d.download_url,
+                    download: d.filename,
+                    text: v.level === "warning" ? "下载未核验文件（仅供排查）" : "下载 Word 文档"
+                  }),
+                  el("button", {
+                    type: "button",
+                    className: "btn",
+                    text: "打开所在文件夹",
+                    onclick: async () => {
+                      try {
+                        await apiPost("/api/reveal", { path: job.output_dir });
+                      } catch (err) {
+                        showToast(err.summary || "无法打开文件夹");
+                      }
+                    }
+                  })
+                ])
+              ])
+            );
+          }
+          card.appendChild(list);
+        }
+
+        // Next steps (only show F9 draft instructions when verification passed as draft!)
+        if (v.next_steps && v.next_steps.length) {
+          const stepsHeading = v.level === "draft"
+            ? "拿到草稿后必做步骤（补全真实页码）："
+            : (v.level === "exact" ? "接下来你可以：" : "自动核验未通过，请先排查以下问题：");
+          card.appendChild(
+            el("div", { style: "margin-top: 0.6rem;" }, [
+              el("strong", { text: stepsHeading }),
+              el("ol", { style: "margin: 0.35rem 0 0; padding-left: 1.35rem;" },
+                v.next_steps.map((s) => el("li", { style: "margin-bottom: 0.25rem;", text: s }))
+              )
+            ])
+          );
+        }
+
+        if (v.font_notes && v.font_notes.length) {
+          card.appendChild(
+            el("div", { style: "margin-top: 0.65rem; font-size: 0.86rem; color: var(--muted);" },
+              v.font_notes.map((n) => el("p", { style: "margin: 0.2rem 0;", text: `ℹ ${n}` }))
+            )
+          );
+        }
+
+        appendTechDetails(card, job);
+        area.appendChild(card);
+        area.hidden = false;
+        area.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+
+      function appendTechDetails(container, job) {
+        const body = [];
+        if (job.output_dir) {
+          body.push(el("p", { className: "field-hint", style: "margin: 0;", text: `输出目录：${job.output_dir}` }));
+        }
+        if (state.session && state.session.manifest_ready) {
+          body.push(
+            el("div", { className: "inline-row" }, [
+              el("a", {
+                className: "btn btn-sm",
+                href: `/api/sessions/${state.session.session_id}/manifest`,
+                download: "manifest.json",
+                text: "下载本次配置清单 (manifest.json)"
+              })
+            ])
+          );
+        }
+        if (job.cli_equivalent && job.cli_equivalent.length) {
+          body.push(el("div", { className: "field-hint", text: "等价命令行命令（可供自动化或技术人员复现）：" }));
+          body.push(el("pre", { className: "log-box", text: job.cli_equivalent.join("\n") }));
+        }
+        if (job.logs) {
+          body.push(el("div", { className: "field-hint", text: "完整构建与核验日志：" }));
+          body.push(el("pre", { className: "log-box", text: job.logs }));
+        }
+        if (body.length) {
+          container.appendChild(
+            el("details", { style: "margin-top: 0.85rem;" }, [
+              el("summary", { text: "查看保存路径、配置清单与运行日志（技术详情）" }),
+              el("div", { className: "details-body" }, body)
+            ])
+          );
+        }
+      }
+
+      /* ---------------- Event bindings ---------------- */
+      $("env-pill").addEventListener("click", () => {
+        const section = $("env-section");
+        if (section.hidden) renderEnvironment(true);
+        else {
+          section.hidden = true;
+          $("env-pill").setAttribute("aria-expanded", "false");
+        }
+      });
+
+      $("btn-refresh-env").addEventListener("click", () => loadEnvironment(true));
+
+      // Dropzone interactions
+      const dropzone = $("dropzone");
+      ["dragenter", "dragover"].forEach((ev) => {
+        dropzone.addEventListener(ev, (e) => {
+          e.preventDefault();
+          dropzone.classList.add("is-dragover");
+        });
+      });
+      ["dragleave", "drop"].forEach((ev) => {
+        dropzone.addEventListener(ev, (e) => {
+          e.preventDefault();
+          dropzone.classList.remove("is-dragover");
+        });
+      });
+      dropzone.addEventListener("drop", async (e) => {
+        const entries = await collectDroppedFiles(e.dataTransfer);
+        await uploadFileEntries(entries, false);
+      });
+
+      $("btn-pick-folder-browser").addEventListener("click", () => $("input-folder").click());
+      $("btn-pick-files").addEventListener("click", () => $("input-files").click());
+
+      $("input-folder").addEventListener("change", async (e) => {
+        const entries = Array.from(e.target.files || []).map((f) => ({ relPath: f.webkitRelativePath || f.name, file: f }));
+        e.target.value = "";
+        if (entries.length) await uploadFileEntries(entries, false);
+      });
+
+      $("input-files").addEventListener("change", async (e) => {
+        const entries = Array.from(e.target.files || []).map((f) => ({ relPath: f.name, file: f }));
+        e.target.value = "";
+        if (entries.length) await uploadFileEntries(entries, false);
+      });
+
+      $("input-append-files").addEventListener("change", async (e) => {
+        const entries = Array.from(e.target.files || []).map((f) => ({ relPath: f.name, file: f }));
+        e.target.value = "";
+        if (entries.length) await uploadFileEntries(entries, true);
+      });
+
+      $("btn-pick-native").addEventListener("click", async () => {
+        $("upload-status").textContent = "正在打开系统文件夹选择窗口...";
+        try {
+          const res = await apiPost("/api/pick-folder", {});
+          $("upload-status").textContent = "";
+          if (!res.available) {
+            showToast(res.reason || "请直接把文件夹拖放到上方区域");
+            $("local-path-details").open = true;
+            return;
+          }
+          if (res.path) await openLocalPath(res.path);
+        } catch (err) {
+          $("upload-status").textContent = "";
+          showToast(err.summary || "未能打开系统选择框");
+        }
+      });
+
+      $("btn-pick-output-dir").addEventListener("click", async () => {
+        try {
+          const res = await apiPost("/api/pick-folder", {});
+          if (res.available && res.path) {
+            $("output-dir-input").value = res.path;
+            state.options.output_dir = res.path;
+          } else if (!res.available) {
+            showToast(res.reason || "请手动粘贴输出文件夹路径");
+          }
+        } catch (err) {
+          showToast(err.summary || "无法打开目录选择框");
+        }
+      });
+
+      $("local-path-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const val = $("local-path-input").value.trim();
+        if (!val) {
+          showToast("请先输入文件夹或 Word 文件路径");
+          return;
+        }
+        await openLocalPath(val);
+      });
+
+      function expandStep1() {
+        $("step-1").hidden = false;
+        $("step-1-summary").hidden = true;
+        $("btn-cancel-change-source").hidden = !state.session;
+        $("step-1").scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+
+      $("btn-summary-change").addEventListener("click", expandStep1);
+      $("btn-cancel-change-source").addEventListener("click", () => {
+        if (!state.session) return;
+        $("step-1").hidden = true;
+        $("step-1-summary").hidden = false;
+      });
+      $("btn-summary-append").addEventListener("click", () => $("input-append-files").click());
+
+      $("btn-reset-order").addEventListener("click", () => {
+        state.options.tree_order = [];
+        state.options.ignore_nodes = [];
+        state.options.title_overrides = {};
+        refreshPlan();
+        showToast("已恢复默认章节顺序与标题");
+      });
+
+      // Single docx mode change
+      document.querySelectorAll('input[name="single_docx_mode"]').forEach((inp) => {
+        inp.addEventListener("change", (e) => {
+          state.options.single_docx_mode = e.target.value;
+          refreshPlan();
+        });
+      });
+
+      // Settings form changes
+      const nameInput = $("project-name-input");
+      nameInput.addEventListener("input", () => {
+        if (nameInput.value.trim()) {
+          nameInput.removeAttribute("aria-invalid");
+          $("project-name-error").hidden = true;
+        }
+      });
+      nameInput.addEventListener("blur", () => {
+        const val = nameInput.value.trim();
+        if (!val) {
+          nameInput.setAttribute("aria-invalid", "true");
+          $("project-name-error").textContent = "文档名称不能为空。";
+          $("project-name-error").hidden = false;
+          return;
+        }
+        state.options.project_name = val;
+        refreshPlan();
+      });
+      nameInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.isComposing) {
+          e.preventDefault();
+          nameInput.blur();
+        }
+      });
+
+      $("opt-include-cover").addEventListener("change", (e) => {
+        state.options.include_cover = e.target.checked;
+        state.options.customize_delivery = true;
+        refreshPlan();
+      });
+
+      $("opt-include-toc").addEventListener("change", (e) => {
+        state.options.include_toc = e.target.checked;
+        state.options.customize_delivery = true;
+        refreshPlan();
+      });
+
+      document.querySelectorAll('input[name="delivery_mode"]').forEach((inp) => {
+        inp.addEventListener("change", (e) => {
+          state.options.delivery_mode = e.target.value;
+          state.options.customize_delivery = true;
+          refreshPlan();
+        });
+      });
+
+      for (const [inputId, fieldKey] of [
+        ["cover-main-title", "main_title"],
+        ["cover-header-title", "header_title"],
+        ["cover-sub-title", "sub_title"],
+        ["cover-author", "author"],
+        ["cover-date", "date"]
+      ]) {
+        const fieldEl = $(inputId);
+        fieldEl.addEventListener("blur", () => {
+          state.options.cover[fieldKey] = fieldEl.value.trim();
+          state.options.customize_cover = true;
+          refreshPlan();
+        });
+        fieldEl.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" && !e.isComposing) {
+            e.preventDefault();
+            fieldEl.blur();
+          }
+        });
+      }
+
+      $("btn-upload-cover").addEventListener("click", () => $("input-cover-template").click());
+      $("input-cover-template").addEventListener("change", async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = "";
+        if (!file || !state.session) return;
+        try {
+          const res = await apiPostBinary(`/api/sessions/${state.session.session_id}/cover-template`, file, {
+            "X-File-Name": encodeURIComponent(file.name)
+          });
+          state.options.customize_cover = true;
+          showToast(`已上传封面模板：${res.template_name}`);
+          await refreshPlan();
+        } catch (err) {
+          showToast(err.summary || "封面模板上传失败");
+        }
+      });
+
+      $("btn-clear-cover").addEventListener("click", async () => {
+        if (!state.session) return;
+        try {
+          await apiPost(`/api/sessions/${state.session.session_id}/clear-cover-template`, {});
+          await refreshPlan();
+          showToast("已切回内置封面");
+        } catch (err) {
+          showToast(err.summary || "切换失败");
+        }
+      });
+
+      $("settings-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        startBuild();
+      });
+
+      $("btn-build").addEventListener("click", startBuild);
+
+      // Initial boot
+      updateStepper();
+      loadEnvironment(false);
+      loadSources();
+    })();
+  </script>
+</body>
+</html>

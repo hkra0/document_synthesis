@@ -352,13 +352,21 @@ def prepare_project_build(source_path: Path, config: Any) -> PreparedBuild:
 
     # 目录型输入也先建立 DOCX 的原始 NodeRef；跨文件身份包含各自源哈希。
     # 仅对本次大纲实际引用的有效 DOCX 执行深度检查，避免同目录下已排除/未引用的 0 字节占位文件阻断 --plan。
+    ordered_source_files = list(source_files)
     if strategy in {"directory_tree", "explicit_tree"}:
-        referenced_files = {
-            (source_path / item["file"]).resolve()
-            for item in flat_nodes
-            if item.get("file")
-        }
-        for path in source_files:
+        referenced_in_order: List[Path] = []
+        seen_referenced = set()
+        for item in flat_nodes:
+            if not item.get("file"):
+                continue
+            cand = (source_path / item["file"]).resolve()
+            if cand.is_file() and cand not in seen_referenced:
+                seen_referenced.add(cand)
+                referenced_in_order.append(cand)
+        referenced_files = set(referenced_in_order)
+        if referenced_in_order:
+            ordered_source_files = referenced_in_order
+        for path in ordered_source_files:
             if path.suffix.lower() != ".docx" or any(item.file_path == str(path) for item in inspections):
                 continue
             if strategy == "explicit_tree" and path not in referenced_files:
@@ -413,8 +421,8 @@ def prepare_project_build(source_path: Path, config: Any) -> PreparedBuild:
 
     selection_plan = {
         "strategy": strategy,
-        "source_files": [str(path) for path in source_files],
-        "source_order": [str(path) for path in source_files],
+        "source_files": [str(path) for path in ordered_source_files],
+        "source_order": [str(path) for path in ordered_source_files],
         "on_unmapped": getattr(getattr(config, "formatting", None), "on_unmapped", "preserve"),
         "role_map": str(role_map_path) if role_map_path else None,
         "node_identity": "source_sha256 + part_uri + element_path + text_hash",
@@ -441,7 +449,7 @@ def prepare_project_build(source_path: Path, config: Any) -> PreparedBuild:
         cover_template_hash=cover_template_hash,
         role_map_hash=role_map_hash,
         role_map_path=role_map_path,
-        source_order=tuple(str(path) for path in source_files),
+        source_order=tuple(str(path) for path in ordered_source_files),
         nodes=tuple(deepcopy(item) for item in flat_nodes),
         node_index=node_index,
         selection_plan=selection_plan,

@@ -270,7 +270,12 @@ def _print_project_resolution_error(target_name: str) -> None:
 
 def main() -> int:
     configure_console_encoding()
-    parser = argparse.ArgumentParser(description="多源公文排版与材料合成统一主程序")
+    parser = argparse.ArgumentParser(
+        description="多源公文排版与材料合成统一主程序（普通用户请加 --ui 启动图形工作台，或双击仓库根目录的启动脚本）"
+    )
+    parser.add_argument("--ui", action="store_true", help="启动面向普通用户的本地图形工作台（浏览器拖放操作，不上传云端）")
+    parser.add_argument("--port", type=int, default=0, help="配合 --ui 指定本机监听端口（默认自动在 8765 起分配）")
+    parser.add_argument("--no-open", action="store_true", help="配合 --ui 启动服务但不自动打开系统浏览器")
     parser.add_argument("--project", help="指定项目名称或目录路径；模糊匹配必须唯一")
     parser.add_argument("--all", action="store_true", help="构建 input/ 下全部项目")
     parser.add_argument("--source", help="直接指定原始材料目录，或由 profile 声明的单个 DOCX")
@@ -293,7 +298,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--allow-draft", action="store_true",
-        help="没有可精确分页的 Word 时生成草稿（*_draft.docx）：目录页码由 Word 打开时更新，不推算；"
+        help="没有可精确分页的 Word 时生成草稿（*_draft.docx）：目录页码显示为“?”，需在 Word 中等排版完成后全选按 F9 更新，不推算；"
              "能精确分页时不起作用",
     )
     parser.add_argument(
@@ -342,6 +347,7 @@ def main() -> int:
 
     # B6 互斥检查
     b6_actions = [
+        bool(args.ui),
         bool(args.analyze_format),
         bool(args.compile_format),
         bool(args.analyze_source),
@@ -353,10 +359,15 @@ def main() -> int:
         bool(args.merge_images),
     ]
     if sum(b6_actions) > 1:
-        parser.error("分析与编译/预处理操作互斥，一次只能执行一项。")
+        parser.error("图形工作台与分析/编译/预处理操作互斥，一次只能执行一项。")
     if any(b6_actions):
         if args.all or args.plan or args.diagnose or args.doctor or args.project or args.source or args.manifest:
-            parser.error("分析与编译/预处理操作不能与常规构建参数 (--project, --source, --all, --plan, --diagnose, --doctor, --manifest) 混用。")
+            parser.error("图形工作台及分析/编译/预处理操作不能与常规构建参数 (--project, --source, --all, --plan, --diagnose, --doctor, --manifest) 混用。")
+
+    if args.ui:
+        from lib.ui_server import run_workbench_server
+
+        return run_workbench_server(port=args.port, open_browser=not args.no_open)
 
     if args.intake:
         from lib.intake import apply_intake_plan, format_intake_report, inspect_staging_directory
@@ -657,6 +668,11 @@ def main() -> int:
         return 0
     except (BuildError, OfficeExportError, RuntimeError) as exc:
         print(f"[未发布] 构建失败: {exc}")
+        from lib.user_messages import translate_error
+
+        guidance = translate_error(exc)
+        if guidance.category != "unknown" and guidance.steps:
+            print(f"[下一步建议] {guidance.title}：{guidance.steps[0]}")
         return 1
 
 
