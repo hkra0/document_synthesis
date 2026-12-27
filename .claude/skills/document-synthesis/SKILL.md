@@ -28,6 +28,10 @@ description: 在本仓库中规划、配置、构建并核验多来源 Word 材�
 
 ## 安全起步
 
+面向不熟悉命令行或 JSON 配置的普通用户，可直接启动本地图形工作台（`python synthesize.py --ui`，或双击仓库根目录的 `启动材料合成助手.command` / `启动材料合成助手.bat`），工作台内部复用相同的 `--doctor`、`--plan`、构建与 `smoke_test.py` 核验契约，并同样区分 `exact` 与 `draft`。
+
+命令行标准顺序：
+
 1. 只读预览：`python synthesize.py --source path/to/source --plan`。`--plan` 不调用 Office，新来源、改配置或排障时优先用它。
 2. 要构建时，先运行 `python synthesize.py --doctor --source path/to/source`，按上表判断能做什么。
 3. 构建：`python synthesize.py --source path/to/source`（或 `--project 名称`、`--all`）。引擎在输出目录的 `.work/` 中完成工作，所有 QA 通过后才发布交付物；QA 失败不替换已有成果。

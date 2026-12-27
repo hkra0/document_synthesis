@@ -948,31 +948,55 @@ class ProjectConfig:
         rel = node.get("file") or node.get("folder", "")
         return any(clean_match_key(ignored) in clean_match_key(rel) for ignored in self.ignore_nodes)
 
-    def apply_overrides_to_node(self, node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """对单个大纲树节点应用复写规则"""
+    def apply_overrides_to_node(
+        self,
+        node: Dict[str, Any],
+        _matched_ancestors: Optional[set] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """对单个大纲树节点应用复写规则（父目录命中后的键不会误覆盖其子文件）。"""
         rel_file = node.get("file") or node.get("folder", "")
         title = node.get("title", "")
+        ancestors = set(_matched_ancestors or ())
         
-        # 查找匹配的复写规则 (按相对路径或按标题匹配)
+        # 查找匹配的复写规则 (优先精确相对路径匹配，其次按当前节点名或标题匹配)
+        match_key = None
         match_cfg = None
-        if rel_file in self.node_overrides:
+        if rel_file in self.node_overrides and not _is_comment_key(rel_file):
+            match_key = rel_file
             match_cfg = self.node_overrides[rel_file]
         else:
+            leaf_name = Path(rel_file).name if rel_file else ""
             for k, v in self.node_overrides.items():
-                if clean_match_key(k) in clean_match_key(rel_file) or clean_match_key(k) in clean_match_key(title):
+                if _is_comment_key(k) or k in ancestors or not isinstance(v, dict):
+                    continue
+                clean_k = clean_match_key(k)
+                if not clean_k:
+                    continue
+                if "/" in k or "\\" in k:
+                    matched = clean_k in clean_match_key(rel_file)
+                else:
+                    matched = (
+                        clean_k in clean_match_key(leaf_name)
+                        or clean_k in clean_match_key(title)
+                    )
+                if matched:
+                    match_key = k
                     match_cfg = v
                     break
                     
         if match_cfg:
             for attr, val in match_cfg.items():
-                node[attr] = val
+                if not _is_comment_key(attr):
+                    node[attr] = val
+            if match_key is not None and node.get("type") == "folder":
+                ancestors.add(match_key)
                 
         # 递归处理子节点
         if "children" in node and node["children"]:
             node["children"] = [
                 child for child in node["children"]
                 if not self._is_ignored(child)
-                and self.apply_overrides_to_node(child) is not None
+                and self.apply_overrides_to_node(child, ancestors) is not None
             ]
             if node.get("type") == "folder" and not node["children"]:
                 return None
