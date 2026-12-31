@@ -284,11 +284,15 @@ class UpdatableTocTests(unittest.TestCase):
 
     def test_cli_and_ui_expose_updatable_toc_option(self):
         repo_root = Path(__file__).resolve().parents[1]
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
         for script in ("synthesize.py", "smoke_test.py"):
             res = subprocess.run(
                 [sys.executable, str(repo_root / script), "--help"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
                 check=True,
             )
             self.assertIn("--updatable-toc", res.stdout)
