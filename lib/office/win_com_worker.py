@@ -59,7 +59,7 @@ MSO_AUTOMATION_SECURITY_FORCE_DISABLE = 3
 PP_SAVE_AS_PDF = 32
 
 #: 使用 Word 的操作；``convert_pptx`` 启动的是 PowerPoint，始终走单次模式。
-WORD_OPS = ("probe", "font_names", "convert_doc", "export_pdf", "inspect")
+WORD_OPS = ("probe", "font_names", "convert_doc", "export_pdf", "inspect", "update_toc")
 
 
 #: 调用 Quit 之后 worker 仍未退出的最长等待（秒）。第三方 COM 加载项可能让 Word 在关闭阶段卡住，
@@ -369,12 +369,12 @@ def word_application(
 
 
 @contextmanager
-def word_document(app: Any, path: str) -> Iterator[Any]:
+def word_document(app: Any, path: str, *, read_only: bool = True) -> Iterator[Any]:
     _opened_paths.add(_normalized(path))
     doc = call_with_busy_retry("Documents.Open", lambda: app.Documents.Open(
         FileName=path,
         ConfirmConversions=False,
-        ReadOnly=True,
+        ReadOnly=read_only,
         AddToRecentFiles=False,
         Revert=False,
         Visible=False,
@@ -503,6 +503,20 @@ def run_word_op(app: Any, request: Dict[str, Any]) -> Dict[str, Any]:
             export_document_pdf(doc, request["pdf"])
             _ready({"ok": True, "page_map": page_map})
         return {"ok": True, "page_map": page_map}
+
+    if op == "update_toc":
+        with word_document(app, request["docx"], read_only=False) as doc:
+            def _do_update() -> None:
+                if int(doc.TablesOfContents.Count) > 0:
+                    doc.TablesOfContents(1).Update()
+                doc.Repaginate()
+                doc.Save()
+
+            call_with_busy_retry("Document.TablesOfContents.Update", _do_update)
+            if request.get("pdf"):
+                export_document_pdf(doc, request["pdf"])
+            _ready({"ok": True})
+        return {"ok": True}
 
     raise WorkerFailure(f"未知的 worker 操作: {op!r}")
 

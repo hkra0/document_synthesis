@@ -306,6 +306,11 @@ def main() -> int:
         help="本机缺少格式要求的字体时，改用格式包（或 v1/v2 配置）中 font_fallbacks 声明的回退字体；"
              "只替换确实缺失的字体，替换记录在终端与构建元数据中",
     )
+    parser.add_argument(
+        "--updatable-toc", action="store_true",
+        help="生成 Word 原生可更新目录域（在 Word 中右键目录→更新域可自动刷新新增条目与页码），"
+             "同时保持与精确版一致的目录样式；仅对同文件精确交付生效",
+    )
 
     # B6 格式分析与编译参数
     parser.add_argument("--analyze-format", metavar="DOCX", help="分析参考样本文档，生成样式聚类与 HTML 校正报告")
@@ -338,6 +343,9 @@ def main() -> int:
     if args.font_fallbacks:
         from lib.fonts import FONT_FALLBACKS_ENV
         os.environ[FONT_FALLBACKS_ENV] = "1"
+    if args.updatable_toc:
+        from lib.updatable_toc import UPDATABLE_TOC_ENV
+        os.environ[UPDATABLE_TOC_ENV] = "1"
     from lib.office import OfficeUnsupportedError, get_backend
     try:
         get_backend()

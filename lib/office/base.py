@@ -3,7 +3,7 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Protocol, Sequence, runtime_checkable
+from typing import Any, Dict, Optional, Protocol, Sequence, runtime_checkable
 
 
 class OfficeBackendError(RuntimeError):
@@ -69,4 +69,8 @@ class OfficeBackend(Protocol):
         self, docx: Path, pdf: Path, names: Sequence[str]
     ) -> BookmarkReport:
         """排版重新分页并获取各书签物理页与打印页码，并导出最终核验 PDF。"""
+        ...
+
+    def update_toc(self, docx: Path, pdf: Optional[Path] = None) -> None:
+        """在 Word 中刷新文档的原生目录域（TOC）并保存，可选同步导出 PDF。"""
         ...

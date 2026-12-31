@@ -163,10 +163,13 @@ def _safe_relative_parts(raw_rel: str) -> List[str]:
 
 
 @contextlib.contextmanager
-def _scoped_build_env(use_font_fallbacks: bool, allow_draft: bool):
+def _scoped_build_env(use_font_fallbacks: bool, allow_draft: bool, updatable_toc: bool = False):
     """在单次计划或构建调用内临时设置引擎环境变量，调用结束后精确恢复。"""
+    from .updatable_toc import UPDATABLE_TOC_ENV
+
     saved_fonts = os.environ.get(FONT_FALLBACKS_ENV)
     saved_draft = os.environ.get(ALLOW_DRAFT_ENV)
+    saved_toc = os.environ.get(UPDATABLE_TOC_ENV)
     try:
         if use_font_fallbacks:
             os.environ[FONT_FALLBACKS_ENV] = "1"
@@ -176,6 +179,10 @@ def _scoped_build_env(use_font_fallbacks: bool, allow_draft: bool):
             os.environ[ALLOW_DRAFT_ENV] = "1"
         else:
             os.environ.pop(ALLOW_DRAFT_ENV, None)
+        if updatable_toc:
+            os.environ[UPDATABLE_TOC_ENV] = "1"
+        else:
+            os.environ.pop(UPDATABLE_TOC_ENV, None)
         yield
     finally:
         if saved_fonts is None:
@@ -186,6 +193,10 @@ def _scoped_build_env(use_font_fallbacks: bool, allow_draft: bool):
             os.environ.pop(ALLOW_DRAFT_ENV, None)
         else:
             os.environ[ALLOW_DRAFT_ENV] = saved_draft
+        if saved_toc is None:
+            os.environ.pop(UPDATABLE_TOC_ENV, None)
+        else:
+            os.environ[UPDATABLE_TOC_ENV] = saved_toc
 
 
 def _has_powerpoint_mac() -> bool:
@@ -1366,6 +1377,7 @@ class WorkbenchService:
 
         use_font_fallbacks = bool(opts.get("use_font_fallbacks", False))
         allow_draft = bool(opts.get("allow_draft", False))
+        updatable_toc = bool(opts.get("updatable_toc", False))
 
         log_buffer = io.StringIO()
         try:
@@ -1396,6 +1408,8 @@ class WorkbenchService:
                 cmd_flags += ["--output-dir", str(output_dir)]
                 if use_font_fallbacks:
                     cmd_flags.append("--font-fallbacks")
+                if updatable_toc and not effective_allow_draft:
+                    cmd_flags.append("--updatable-toc")
                 if effective_allow_draft:
                     cmd_flags.append("--allow-draft")
                 cli_commands = [
@@ -1404,7 +1418,11 @@ class WorkbenchService:
                 ]
                 self._update_job(job_id, cli_equivalent=cli_commands)
 
-                with _scoped_build_env(use_font_fallbacks=use_font_fallbacks, allow_draft=effective_allow_draft):
+                with _scoped_build_env(
+                    use_font_fallbacks=use_font_fallbacks,
+                    allow_draft=effective_allow_draft,
+                    updatable_toc=updatable_toc and not effective_allow_draft,
+                ):
                     actual_fidelity = build_fidelity()
                     is_draft = actual_fidelity == "draft"
                     self._update_job(

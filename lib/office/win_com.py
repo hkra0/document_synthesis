@@ -1001,6 +1001,31 @@ class WinComBackend:
         finally:
             shutil.rmtree(job, ignore_errors=True)
 
+    def update_toc(self, docx: Path, pdf: Optional[Path] = None) -> None:
+        """调用 Windows Word COM 刷新原生目录域（TOC）并保存，可选同步导出 PDF。"""
+        self._require_word()
+        docx = Path(docx).resolve()
+        pdf_abs = Path(pdf).resolve() if pdf is not None else None
+        job = self._new_job_dir()
+        try:
+            working_docx = job / "toc_update.docx"
+            working_pdf = job / "toc_update.pdf"
+            shutil.copyfile(docx, working_docx)
+            _strip_zone_identifier(working_docx)
+            req: Dict[str, Any] = {"op": "update_toc", "docx": str(working_docx)}
+            if pdf_abs is not None:
+                req["pdf"] = str(working_pdf)
+            self._run(req, job, _timeout_seconds(DEFAULT_TIMEOUT))
+            if pdf_abs is not None:
+                if not working_pdf.is_file():
+                    raise OfficeBackendError("Microsoft Word 刷新目录后未生成 PDF。")
+                _replace_with_retry(working_pdf, pdf_abs)
+            _replace_with_retry(working_docx, docx)
+        except OSError as exc:
+            raise OfficeBackendError(f"无法准备或保存 Word 目录刷新产物: {exc}") from exc
+        finally:
+            shutil.rmtree(job, ignore_errors=True)
+
 
 __all__: List[str] = [
     "WinComBackend",

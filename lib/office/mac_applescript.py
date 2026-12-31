@@ -453,3 +453,83 @@ class MacAppleScriptBackend:
                     pass
                 except OSError:
                     pass
+
+    def update_toc(self, docx: Path, pdf: Optional[Path] = None) -> None:
+        """调用 Microsoft Word 静默刷新原生目录域（TOC）并保存回 DOCX，可选同步导出 PDF。"""
+        from lib.pagination import _replace_pdf_with_retry
+
+        stat = self.static_status()
+        if not stat.available:
+            raise OfficeBackendError(stat.reason)
+
+        docx_abs = Path(docx).resolve()
+        pdf_abs = Path(pdf).resolve() if pdf is not None else None
+        _preflight_word_input(docx_abs)
+
+        access_dir = _word_access_directory()
+        token = uuid.uuid4().hex
+        working_docx = access_dir / f"toc-{token}.docx"
+        working_pdf = access_dir / f"toc-{token}.pdf"
+
+        export_stmt = (
+            f'save as targetDoc file name "{_applescript_string(str(working_pdf))}" file format format PDF'
+            if pdf_abs is not None
+            else "-- no pdf export requested"
+        )
+        script = f'''
+with timeout of 600 seconds
+    tell application "Microsoft Word"
+        set previousAlerts to display alerts
+        set targetDoc to missing value
+        try
+            set display alerts to none
+            open (POSIX file "{_applescript_string(str(working_docx))}")
+            delay 0.5
+            set targetDoc to document "{_applescript_string(working_docx.name)}"
+            if (count of tables of contents of targetDoc) > 0 then
+                update table of contents 1 of targetDoc
+            end if
+            repaginate targetDoc
+            save targetDoc
+            {export_stmt}
+            close targetDoc saving no
+            set targetDoc to missing value
+            set display alerts to previousAlerts
+            return "OK"
+        on error errorMessage number errorNumber
+            if targetDoc is not missing value then
+                try
+                    close targetDoc saving no
+                end try
+            end if
+            set display alerts to previousAlerts
+            error errorMessage number errorNumber
+        end try
+    end tell
+end timeout
+'''
+        try:
+            # 使用 copyfile 避免复制 macOS com.apple.quarantine 扩展属性导致 Word 静默拒开
+            shutil.copyfile(docx_abs, working_docx)
+            result = self._execute_subprocess(["osascript", "-e", script], timeout=620)
+            if result.returncode:
+                detail = (result.stderr or result.stdout).strip()
+                message = _automation_failure_message(detail)
+                if "-1708" in detail:
+                    message += " 请检查 Word 是否出现 Grant File Access（文件夹访问授权）提示。"
+                raise OfficeBackendError(message)
+            if pdf_abs is not None:
+                if not working_pdf.is_file():
+                    raise OfficeBackendError("Word 刷新目录后未生成核验 PDF。")
+                _replace_pdf_with_retry(working_pdf, pdf_abs)
+            _replace_pdf_with_retry(working_docx, docx_abs)
+        except subprocess.TimeoutExpired as exc:
+            raise OfficeTimeoutError("等待 Word 刷新原生目录超时；请检查 Word 是否有模态对话框。") from exc
+        finally:
+            for temporary in (working_docx, working_pdf):
+                try:
+                    temporary.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    pass

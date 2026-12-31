@@ -391,8 +391,12 @@ def _normalize_documents(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
             toc = document.get("toc", {})
             if not isinstance(toc, dict):
                 raise ConfigError(f"output.{field}.toc 必须是对象。")
-            if any(key not in {"reference", "links", "super_title"} and not _is_comment_key(key) for key in toc):
+            if any(key not in {"reference", "links", "super_title", "updatable"} and not _is_comment_key(key) for key in toc):
                 raise ConfigError(f"output.{field}.toc 包含不支持的字段。")
+            if "updatable" in toc and not isinstance(toc["updatable"], bool):
+                raise ConfigError(f"output.{field}.toc.updatable 必须是布尔值（true/false）。")
+            if toc.get("updatable") is True and not has_content:
+                raise ConfigError(f"output.{field} 不含正文/内容，不能启用 toc.updatable。")
             if "super_title" in toc:
                 st = toc["super_title"]
                 if not (
@@ -413,6 +417,8 @@ def _normalize_documents(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
             doc["toc"] = {"reference": reference, "links": links}
             if toc.get("super_title"):
                 doc["toc"]["super_title"] = toc["super_title"]
+            if "updatable" in toc:
+                doc["toc"]["updatable"] = toc["updatable"]
         normalized.append(doc)
     by_id = {doc["id"]: doc for doc in normalized}
     for doc in normalized:

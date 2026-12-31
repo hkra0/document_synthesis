@@ -202,29 +202,50 @@ def validate_delivery_structure(path, spec, nodes, reference_map=None, parts_reg
             entries[name] = b.getparent()
     has_toc = "toc" in spec["parts"] or (parts_registry and any(parts_registry.get(p) and parts_registry[p].kind == "generated_toc" for p in spec["parts"]))
     expected = toc_nodes(nodes) if has_toc else []
-    if len(entries) != len(expected):
-        raise OfficeExportError(f"目录条目数与大纲不一致: {spec['id']}")
-    for index, node in enumerate(expected):
-        p = entries.get(f"_Synth_entry_{index:05d}")
-        if p is None:
-            raise OfficeExportError("目录条目标识缺失。")
-        texts = [t.text or "" for t in p.iter(qn("w:t"))]
-        if len(texts) < 2 or "".join(texts[:-1]) != (node.get("toc_title") or node["title"]):
-            raise OfficeExportError(f"目录标题不一致: {node['title']}")
-        links = list(p.iter(qn("w:hyperlink")))
-        name = node["bookmark_name"]
-        toc_cfg = spec.get("toc", {})
-        links_mode = toc_cfg.get("links", "internal")
-        if links_mode == "internal":
-            if len(links) != 1 or links[0].get(qn("w:anchor")) != name:
-                raise OfficeExportError(f"目录跳转目标不一致: {name}")
-        elif links:
-            raise OfficeExportError("打印目录不应包含本文件跳转。")
-        if reference_map is not None:
-            ref_rec = reference_map.get(name, {})
-            expected_page_str = ref_rec.get("expected_label") or str(ref_rec.get("printed_page", ""))
-            if name not in reference_map or texts[-1] != expected_page_str:
-                raise OfficeExportError(f"目录页码与最终 Word 书签不一致: {node['title']}")
+    from .updatable_toc import extract_native_toc_entries, has_native_toc_field
+
+    if has_toc and has_native_toc_field(doc):
+        native_entries = extract_native_toc_entries(doc)
+        if len(native_entries) != len(expected):
+            raise OfficeExportError(
+                f"原生目录条目数与大纲不一致: {spec['id']} (实际 {len(native_entries)} / 预期 {len(expected)})"
+            )
+        for (entry_title, entry_page), node in zip(native_entries, expected):
+            expected_title = (node.get("toc_title") or node["title"]).strip()
+            if entry_title.strip() != expected_title:
+                raise OfficeExportError(f"原生目录标题不一致: {node['title']} (实际 {entry_title!r})")
+            if reference_map is not None:
+                name = node["bookmark_name"]
+                ref_rec = reference_map.get(name, {})
+                expected_page_str = ref_rec.get("expected_label") or str(ref_rec.get("printed_page", ""))
+                if name not in reference_map or entry_page.strip() != expected_page_str:
+                    raise OfficeExportError(
+                        f"原生目录页码与最终 Word 书签不一致: {node['title']} (实际 {entry_page!r} / 预期 {expected_page_str!r})"
+                    )
+    else:
+        if len(entries) != len(expected):
+            raise OfficeExportError(f"目录条目数与大纲不一致: {spec['id']}")
+        for index, node in enumerate(expected):
+            p = entries.get(f"_Synth_entry_{index:05d}")
+            if p is None:
+                raise OfficeExportError("目录条目标识缺失。")
+            texts = [t.text or "" for t in p.iter(qn("w:t"))]
+            if len(texts) < 2 or "".join(texts[:-1]) != (node.get("toc_title") or node["title"]):
+                raise OfficeExportError(f"目录标题不一致: {node['title']}")
+            links = list(p.iter(qn("w:hyperlink")))
+            name = node["bookmark_name"]
+            toc_cfg = spec.get("toc", {})
+            links_mode = toc_cfg.get("links", "internal")
+            if links_mode == "internal":
+                if len(links) != 1 or links[0].get(qn("w:anchor")) != name:
+                    raise OfficeExportError(f"目录跳转目标不一致: {name}")
+            elif links:
+                raise OfficeExportError("打印目录不应包含本文件跳转。")
+            if reference_map is not None:
+                ref_rec = reference_map.get(name, {})
+                expected_page_str = ref_rec.get("expected_label") or str(ref_rec.get("printed_page", ""))
+                if name not in reference_map or texts[-1] != expected_page_str:
+                    raise OfficeExportError(f"目录页码与最终 Word 书签不一致: {node['title']}")
 
     # 验证脚注引用完整性（禁止悬空引用）
     fn_refs = [el.get(qn("w:id")) for el in doc.element.body.iter(qn("w:footnoteReference")) if el.get(qn("w:id"))]
@@ -587,6 +608,18 @@ def build_deliveries(
             guess = exact
         else:
             raise OfficeExportError(f"目录页码经过 {max_passes} 趟排版仍未收敛: {spec['filename']}")
+        from .updatable_toc import convert_docx_to_updatable_toc, is_updatable_toc_enabled
+
+        if has_toc and is_updatable_toc_enabled(spec, has_content=has_content_check(spec), draft=False):
+            from .office import get_backend
+
+            toc_links_mode = (spec.get("toc") or {}).get("links", "internal")
+            conv_info = convert_docx_to_updatable_toc(path, links_mode=toc_links_mode)
+            if conv_info.get("converted"):
+                get_backend().update_toc(path, pdf_path)
+                page_map = inspect_document(path, pdf_path, measured_names)
+                _enrich_page_map_labels(page_map, spec, nodes, config)
+                _check_page_map(page_map, required_bookmarks(spec, nodes, parts_registry))
         field_cache_map = reference_map if external else page_map
         field_cache_report = verify_final_field_caches(path, field_cache_map or {}) if field_target_names else {
             "fields": [], "failures": [], "passed": True, "checked_count": 0,

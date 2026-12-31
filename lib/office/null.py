@@ -3,7 +3,7 @@
 
 import sys
 from pathlib import Path
-from typing import Sequence
+from typing import Optional, Sequence
 from .base import BackendStatus, BookmarkReport, OfficeUnsupportedError
 
 
@@ -39,4 +39,7 @@ class NullBackend:
     def inspect_bookmarks(
         self, docx: Path, pdf: Path, names: Sequence[str]
     ) -> BookmarkReport:
+        raise OfficeUnsupportedError(self.static_status().reason)
+
+    def update_toc(self, docx: Path, pdf: Optional[Path] = None) -> None:
         raise OfficeUnsupportedError(self.static_status().reason)

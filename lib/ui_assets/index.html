@@ -1272,6 +1272,10 @@
               <input type="checkbox" id="opt-include-toc" checked>
               <span><strong>生成自动目录</strong>（带跳转书签与页码，正文从第 1 页开始编页）</span>
             </label>
+            <label class="check-row" id="row-updatable-toc" style="margin-left: 1.5rem;">
+              <input type="checkbox" id="opt-updatable-toc">
+              <span><strong>支持在 Word 中右键更新目录</strong>（后续增删条目或图片后可一键刷新页码，样式与默认版一致）</span>
+            </label>
 
             <details id="cover-details" style="margin-top: 0.35rem;">
               <summary>自定义封面文字或上传单位封面模板（可选）</summary>
@@ -1432,6 +1436,7 @@
           style_preset: "official",
           include_cover: true,
           include_toc: true,
+          updatable_toc: false,
           delivery_mode: "complete",
           customize_delivery: false,
           customize_cover: false,
@@ -1692,6 +1697,7 @@
           style_preset: session.has_base_manifest ? "project_default" : "official",
           include_cover: session.default_include_cover !== undefined ? Boolean(session.default_include_cover) : true,
           include_toc: session.default_include_toc !== undefined ? Boolean(session.default_include_toc) : true,
+          updatable_toc: false,
           delivery_mode: session.default_delivery_mode || "complete",
           customize_delivery: false,
           customize_cover: false,
@@ -2240,6 +2246,15 @@
         renderStyleRadios(s);
         $("opt-include-cover").checked = Boolean(state.options.include_cover);
         $("opt-include-toc").checked = Boolean(state.options.include_toc);
+        const updatableTocInput = $("opt-updatable-toc");
+        const updatableTocRow = $("row-updatable-toc");
+        if (updatableTocInput) {
+          updatableTocInput.checked = Boolean(state.options.updatable_toc);
+          updatableTocInput.disabled = !state.options.include_toc;
+        }
+        if (updatableTocRow) {
+          updatableTocRow.hidden = !state.options.include_toc;
+        }
         document.querySelectorAll('input[name="delivery_mode"]').forEach((inp) => {
           inp.checked = inp.value === state.options.delivery_mode;
         });
@@ -2819,8 +2834,15 @@
 
       $("opt-include-toc").addEventListener("change", (e) => {
         state.options.include_toc = e.target.checked;
+        if (!e.target.checked) {
+          state.options.updatable_toc = false;
+        }
         state.options.customize_delivery = true;
         refreshPlan();
+      });
+
+      $("opt-updatable-toc").addEventListener("change", (e) => {
+        state.options.updatable_toc = e.target.checked;
       });
 
       document.querySelectorAll('input[name="delivery_mode"]').forEach((inp) => {

@@ -136,12 +136,30 @@ def _simple_field_observation(field: Any, field_id: str, story: str) -> FieldObs
     )
 
 
+def _is_inside_toc_sdt(paragraph: Any) -> bool:
+    """判断段落是否位于 Word 原生自动目录内容控件（Table of Contents SDT）内部。"""
+    parent = paragraph.getparent()
+    while parent is not None:
+        if parent.tag == qn("w:sdt"):
+            sdt_pr = parent.find(qn("w:sdtPr"))
+            if sdt_pr is not None:
+                doc_part = sdt_pr.find(qn("w:docPartObj"))
+                if doc_part is not None:
+                    gallery = doc_part.find(qn("w:docPartGallery"))
+                    if gallery is not None and (gallery.get(qn("w:val")) or "").lower() == "table of contents":
+                        return True
+        parent = parent.getparent()
+    return False
+
+
 def build_field_index(doc_or_path: Union[str, Any]) -> FieldIndex:
     """统一索引简单/复杂字段，复杂字段按 begin/separate/end 状态解析。"""
     doc = Document(str(doc_or_path)) if isinstance(doc_or_path, (str, Path)) else doc_or_path
     observations: List[FieldObservation] = []
     counter = 0
     for story, paragraph in _iter_field_paragraphs(doc):
+        if story == "body" and _is_inside_toc_sdt(paragraph):
+            continue
         for field in paragraph.findall(qn("w:fldSimple")):
             counter += 1
             observations.append(_simple_field_observation(field, f"field-{counter:06d}", story))
